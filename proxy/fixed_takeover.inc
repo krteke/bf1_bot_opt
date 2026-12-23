@@ -40,10 +40,10 @@ static void fixed_input_config(ULONGLONG now) {
     HMODULE ui=GetModuleHandleW(L"user32.dll");
     fixed_key_map=(KeyMapFn)GetProcAddress(ui,"MapVirtualKeyW");
     fixed_cursor_info=(CursorInfoFn)GetProcAddress(ui,"GetCursorInfo");
-    HMODULE pad=LoadLibraryExW(L"xinput1_4.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!pad) pad=LoadLibraryExW(L"xinput9_1_0.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE pad=load_system_dll(L"xinput1_4.dll");
+    if (!pad) pad=load_system_dll(L"xinput9_1_0.dll");
     if (pad) fixed_pad_state=(PadStateFn)GetProcAddress(pad,"XInputGetState");
-    HMODULE shell=LoadLibraryExW(L"shell32.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE shell=load_system_dll(L"shell32.dll");
     if (shell) {
       typedef HRESULT (WINAPI *DocumentsFn)(HWND,int,HANDLE,DWORD,LPWSTR);
       DocumentsFn folder=(DocumentsFn)GetProcAddress(shell,"SHGetFolderPathW");

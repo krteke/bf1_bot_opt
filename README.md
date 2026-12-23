@@ -1,6 +1,28 @@
 # BF1BOT AI Patch
 
-适用于《战地 1》MSK 离线人机模组的单人、独立服优化补丁和中文控制台，支持 Windows x64。
+适用于《战地 1》MSK 离线人机模组的单人、独立服优化补丁和中文控制台，支持 Windows x64 与 Linux。
+
+## Linux
+
+```sh
+git clone https://github.com/krteke/bf1_bot_opt.git
+cd bf1_bot_opt
+```
+
+编译 DLL
+
+```sh
+make dll
+```
+
+启动极简管理面板
+
+```sh
+make panel
+# 或指定目录与端口：python3 panel/server.py --game-dir "/path/to/Battlefield 1" --port 18765
+```
+
+## Windows
 
 **[下载 v0.7.9 纯净分享版（Windows x64）](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/releases/download/v0.7.9/BF1BOT-AI-Patch-v0.7.9-win-x64.zip)** · [正式发布页](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/releases/tag/v0.7.9) · [SHA256SUMS.txt](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/releases/download/v0.7.9/SHA256SUMS.txt) · [校验方法](docs/镜像下载与校验.md)
 
@@ -125,6 +147,8 @@ bf1_bot-Optimize/
 > 本项目的完成离不开上游离线模组作者、开源社区前辈以及每一位参与测试与反馈的玩家朋友。在此向以下个人、项目与社区致以诚挚感谢：
 
 - **Misaka_Mikoto_01** — 原版 **`BF1BOT_3779779 Pre-Alpha v0.3`（MSK）** 离线人机模组作者。提供了全部离线对局与人机运行基础，本补丁的所有优化均建立在其工作之上（本仓库与发行包不含任何闭源原模组文件）。
+
+- **[moom1zzziii-glitch/bf1_bot-Optimize](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize)** — 上游稳定基线项目（v0.5.21，MIT）。
 
 - **[siilm](https://github.com/siilm)**（**[Battlefield-Director v0.1.0](https://github.com/siilm/battlefield-director/releases/tag/v0.1.0)** 作者，`MIT`）— **特别致谢**。人机发现目标后的首枪反应延迟机制、手雷烟雾对人机视线的遮挡设计，以及参数控制台的交互优化思路均借鉴自其项目；项目中的装备资料亦为本补丁提供了重要参考。
 

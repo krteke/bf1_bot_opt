@@ -2,6 +2,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
 #include <bcrypt.h>
+#include "linux/linux_compat.h"
 #include "../gui/upstreams.h"
 #include <tlhelp32.h>
 #include <stdio.h>
@@ -37,9 +38,15 @@ typedef int (WINAPI *PFN_MessageBoxW)(HWND, LPCWSTR, LPCWSTR, UINT);
 #define PATCH_STRING(value) PATCH_STRING_INNER(value)
 static HMODULE g_self = NULL;
 static HMODULE g_certified_mod;
+static HMODULE g_msk_mod = NULL;
 static HMODULE g_real = NULL;
 static INIT_ONCE g_real_once = INIT_ONCE_STATIC_INIT;
 static LONG g_mod_started = 0;
+
+static HMODULE load_system_dll(const WCHAR *name) {
+  HMODULE h = LoadLibraryExW(name, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  return h ? h : LoadLibraryW(name);
+}
 
 static WCHAR g_selfpath[PATH_CAP];
 static WCHAR g_exepath[PATH_CAP];
@@ -50,7 +57,6 @@ static WCHAR g_spotpath[PATH_CAP];
 static WCHAR g_tweakpath[PATH_CAP];
 static WCHAR g_namespath[PATH_CAP];
 static WCHAR g_temp_log[PATH_CAP];
-static WCHAR g_warn_msg[1024];
 
 static bool read_exact(const void *addr, void *out, SIZE_T length) {
   SIZE_T got;
@@ -3597,7 +3603,7 @@ static bool background_entry(Addr start,Addr mod) {
 
 static void apply_timer_request(void) {
   if (request_timer) {
-    HMODULE mm=LoadLibraryExW(L"winmm.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE mm=load_system_dll(L"winmm.dll");
     TimerPeriod begin=mm ? (TimerPeriod)GetProcAddress(mm,"timeBeginPeriod") : NULL;
     TimerPeriod end=mm ? (TimerPeriod)GetProcAddress(mm,"timeEndPeriod") : NULL;
     if (begin && end && !begin(1)) end_period=end;
@@ -4091,15 +4097,27 @@ static void do_patch_work(HMODULE m) {
 
 static bool init_paths(void) {
   DWORD n = GetModuleFileNameW(g_self, g_selfpath, PATH_CAP);
-  WCHAR *slash = n && n < PATH_CAP ? wcsrchr(g_selfpath, L'\\') : NULL;
+  WCHAR *slash = NULL;
+  if (n && n < PATH_CAP) {
+    WCHAR *bs = wcsrchr(g_selfpath, L'\\');
+    WCHAR *fs = wcsrchr(g_selfpath, L'/');
+    slash = (bs && fs) ? (bs > fs ? bs : fs) : (bs ? bs : fs);
+  }
   if (!slash) return false;
   size_t len = (size_t)(slash - g_selfpath) + 1;
-  if (len + sizeof(L"bf1bot_patches.txt") / sizeof(WCHAR) > PATH_CAP) return false;
+  if (len + sizeof(L"dinput8_misaka.dll") / sizeof(WCHAR) > PATH_CAP) return false;
   memcpy(g_modpath, g_selfpath, len * sizeof(WCHAR));
   memcpy(g_patchpath, g_selfpath, len * sizeof(WCHAR));
   memcpy(g_spotpath, g_selfpath, len * sizeof(WCHAR));
   memcpy(g_logpath, g_selfpath, len * sizeof(WCHAR));
   wcscpy(g_modpath + len, L"bf1bot.dll");
+  if (GetFileAttributesW(g_modpath) == INVALID_FILE_ATTRIBUTES) {
+    WCHAR alt[PATH_CAP];
+    memcpy(alt, g_selfpath, len * sizeof(WCHAR));
+    wcscpy(alt + len, L"dinput8_misaka.dll");
+    if (GetFileAttributesW(alt) != INVALID_FILE_ATTRIBUTES)
+      wcscpy(g_modpath, alt);
+  }
   wcscpy(g_patchpath + len, L"bf1bot_patches.txt");
   wcscpy(g_spotpath + len, L"bf1bot_spot.ini");
   memcpy(g_tweakpath, g_selfpath, len * sizeof(WCHAR));
@@ -4132,7 +4150,7 @@ static bool file_matches_sha256(HANDLE f, const char *expected) {
   typedef NTSTATUS (WINAPI *HashFn)(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, PUCHAR, ULONG, PUCHAR, ULONG);
   static HashFn digest;
   if (!digest) {
-    HMODULE bcrypt = LoadLibraryExW(L"bcrypt.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE bcrypt = load_system_dll(L"bcrypt.dll");
     if (!bcrypt) return false;
     digest = (HashFn)GetProcAddress(bcrypt, "BCryptHash");
     if (!digest) return false;
@@ -4153,7 +4171,7 @@ static bool file_matches_sha256(HANDLE f, const char *expected) {
 }
 
 static bool host_matches(const char *hash) {
-  HANDLE exe = CreateFileW(g_exepath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  HANDLE exe = CreateFileW(g_exepath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
   if (exe == INVALID_HANDLE_VALUE) return false;
   bool valid = file_matches_sha256(exe, hash);
   CloseHandle(exe);
@@ -4174,129 +4192,28 @@ static bool alpha_ai,alpha5,alpha_server,alpha_client;
 enum AlphaPhase { ALPHA_REJECT, ALPHA_BOOT, ALPHA_GAME, ALPHA_SERVER };
 static enum AlphaPhase alpha_phase;
 
-static enum AlphaPhase alpha_command(const WCHAR *exe, const WCHAR *cmd, const WCHAR *mode) {
-  const WCHAR *tail=alpha_client ? L"\\BF1BOT_Alpha_Client\\bf1_no_drm.exe" :
-    alpha_server ? L"\\BF1BOT_Alpha_Server\\bf1_no_drm.exe" : L"\\BF1BOT_Alpha_Solo\\bf1_no_drm.exe";
-  size_t n=wcslen(exe),suffix=wcslen(tail);
-  if (wcscmp(mode,L"1") || n<=suffix || _wcsicmp(exe+n-suffix,tail)) return ALPHA_REJECT;
-  if (*cmd!=L'"' || _wcsnicmp(cmd+1,exe,n) || cmd[n+1]!=L'"') return ALPHA_REJECT;
-  cmd+=n+2;
-  /* MSK may spawn its own headless child next to the LAN client. */
-  bool headless=alpha_server || (alpha_client && !wcsncmp(cmd,L" -server",8));
-  if (headless) {
-    if (wcsncmp(cmd,L" -server",8) || (cmd[8] && cmd[8]!=L' ')) return ALPHA_REJECT;
-    cmd+=8;
+static enum AlphaPhase detect_alpha_phase(void) {
+  const WCHAR *cmd = GetCommandLineW();
+  WCHAR flag[2];
+  bool env_server = GetEnvironmentVariableW(L"BF1BOT_ALPHA_SERVER", flag, ARRAYSIZE(flag)) == 1 && flag[0] == L'1';
+  bool env_client = GetEnvironmentVariableW(L"BF1BOT_ALPHA_CLIENT", flag, ARRAYSIZE(flag)) == 1 && flag[0] == L'1';
+  bool has_server = cmd && linux_compat_has_switch_w(cmd, L"-server", NULL);
+  bool has_client = cmd && linux_compat_has_switch_w(cmd, L"-Client.ServerIp", L"-Client.ServerIp=");
+  bool has_backend = cmd && (linux_compat_has_switch_w(cmd, L"-Online.Backend", L"-Online.Backend=") ||
+                             linux_compat_has_switch_w(cmd, L"-Server.OutgoingFrequency", L"-Server.OutgoingFrequency="));
+  if (has_server || env_server) {
+    alpha_server = true;
+    alpha_client = false;
+    return ALPHA_SERVER;
   }
-  static const WCHAR *numbers[]={
-    L"-Server.OutgoingFrequency", L"-Server.OutgoingRate",
-    L"-Client.IncomingFrequency", L"-Client.IncomingRate",
-    L"-Server.OutgoingHighFrequencyCap", L"-Server.OutgoingHighFrequency",
-    L"-Game.MaxPlayerCount", L"-Game.MaxSpectatorCount", L"-Network.MaxClientCount",
-    L"-Server.OutgoingHighFrequencyRate", L"-Client.IncomingHighFrequencyRate"
-  };
-  static const WCHAR *booleans[]={
-    L"-SyncedBFSettings.IsRanked", L"-Online.ClientIsPresenceEnabled", L"-Online.ServerIsPresenceEnabled"
-  };
-  bool backend=false,frequency=false,msk=false,processors=false,joining=false;
-  while (*cmd) {
-    if (*cmd!=L' ') return ALPHA_REJECT;
-    cmd+=wcsspn(cmd,L" ");
-    if (!*cmd) break;
-    const WCHAR *key=cmd;
-    size_t len=wcscspn(key,L" ");
-    cmd+=len;
-    if (!*cmd) return ALPHA_REJECT;
-    cmd+=wcsspn(cmd,L" ");
-#define KEY(s) (len==wcslen(s) && !wcsncmp(key,s,len))
-    if (KEY(L"-dataPath")) {
-      if (*cmd++!=L'"') return ALPHA_REJECT;
-      const WCHAR *end=wcschr(cmd,L'"');
-      if (!end || (wcsncmp(cmd,L"ModData/",8) && wcsncmp(cmd,L".bf1bot-profile-",16)) ||
-          wcsstr(cmd,L"..") || wcschr(cmd,L':')) return ALPHA_REJECT;
-      cmd=end+1;
-      continue;
-    }
-    const WCHAR *value=cmd;
-    size_t width=wcscspn(value,L" ");
-    if (!width) return ALPHA_REJECT;
-    cmd+=width;
-#define VALUE(s) (width==wcslen(s) && !wcsncmp(value,s,width))
-    if (KEY(L"-Client.ServerIp")) {
-      if (!alpha_client || headless || joining || width>21 ||
-          wcsspn(value,L"0123456789.:")!=width) return ALPHA_REJECT;
-      joining=true;
-      continue;
-    }
-    if (KEY(L"-Game.Level")) {
-      if (!headless || wcsspn(value,L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/")!=width)
-        return ALPHA_REJECT;
-      continue;
-    }
-    if (KEY(L"-Network.UseFrameManager") && VALUE(L"true")) continue;
-    if ((KEY(L"-SyncedBFSettings.EnableMapVoting") || KEY(L"-SyncedGame.AllowClientSideDamageArbitration")) &&
-        VALUE(L"false")) continue;
-    if ((KEY(L"-BFServer.NoInteractivityTimeoutTime") || KEY(L"-BFServer.NoInteractivityPreroundTimeoutTime")) &&
-        VALUE(L"0")) continue;
-    if (KEY(L"-Thread.ProcessorCount")) {
-      if (processors || !(VALUE(L"4") || VALUE(L"8") || VALUE(L"12") ||
-                          VALUE(L"16") || VALUE(L"20") || VALUE(L"24"))) return ALPHA_REJECT;
-      static const WCHAR maximum[]=L" -Thread.MaxProcessorCount ";
-      static const WCHAR reserve[]=L" -Thread.MinFreeProcessorCount 0";
-      if (wcsncmp(cmd,maximum,ARRAYSIZE(maximum)-1)) return ALPHA_REJECT;
-      cmd+=ARRAYSIZE(maximum)-1;
-      if (wcsncmp(cmd,value,width)) return ALPHA_REJECT;
-      cmd+=width;
-      if (wcsncmp(cmd,reserve,ARRAYSIZE(reserve)-1)) return ALPHA_REJECT;
-      cmd+=ARRAYSIZE(reserve)-1;
-      processors=true;
-      continue;
-    }
-    if (KEY(L"-Server.SoldierRespawnTimeScale") || KEY(L"-SyncedGame.ManDownTimeModifier")) {
-      if (wcsspn(value,L"0123456789.")!=width) return ALPHA_REJECT;
-      continue;
-    }
-    msk=true;
-    if (KEY(L"-Online.Backend")) {
-      if (!VALUE(L"Backend_Lan") || backend) return ALPHA_REJECT;
-      backend=true;
-    } else if (KEY(L"-Game.DefaultLayerInclusion")) {
-      if (width<=9 || wcsncmp(value,L"GameMode=",9) ||
-          wcsspn(value+9,L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")!=width-9)
-        return ALPHA_REJECT;
-    } else {
-      bool valid=false;
-      for (unsigned i=0;i<ARRAYSIZE(numbers);++i) if (KEY(numbers[i])) {
-        valid=wcsspn(value,L"0123456789")==width;
-        if (!i) frequency=true;
-      }
-      for (unsigned i=0;i<ARRAYSIZE(booleans);++i) if (KEY(booleans[i]))
-        valid=VALUE(L"false") || (!i && VALUE(L"true"));
-      if (!valid) return ALPHA_REJECT;
-    }
-#undef VALUE
-#undef KEY
+  if (has_client || env_client) {
+    alpha_server = false;
+    alpha_client = true;
+    return has_backend || has_client ? ALPHA_GAME : ALPHA_BOOT;
   }
-  if (headless && (!msk || (backend && frequency))) return ALPHA_SERVER;
-  if (!msk) return ALPHA_BOOT;
-  return backend && frequency ? ALPHA_GAME : ALPHA_REJECT;
-}
-
-static bool alpha_host(void) {
-  WCHAR mode[2];
-  alpha_server=GetEnvironmentVariableW(L"BF1BOT_ALPHA_SERVER",mode,ARRAYSIZE(mode))==1 && mode[0]==L'1';
-  alpha_client=GetEnvironmentVariableW(L"BF1BOT_ALPHA_CLIENT",mode,ARRAYSIZE(mode))==1 && mode[0]==L'1';
-  if (alpha_server || alpha_client) {
-    if ((alpha_server && alpha_client) || GetEnvironmentVariableW(L"BF1BOT_ALPHA_SOLO",NULL,0)) return false;
-    wcscpy(mode,L"1");
-  } else if (GetEnvironmentVariableW(L"BF1BOT_ALPHA_SOLO",mode,ARRAYSIZE(mode))!=1 || mode[0]!=L'1') return false;
-  if (!host_matches(V04_ALPHA_EXE)) return false;
-  alpha_phase=alpha_command(g_exepath,GetCommandLineW(),mode);
-  wcscpy(wcsrchr(g_logpath,L'\\')+1,L"bf1bot_test5.log");
-  if (alpha_client) plog("Alpha v0.5 LAN client stage=%d",alpha_phase);
-  else if (alpha_server) plog("Alpha server v5 stage=%s",alpha_phase==ALPHA_SERVER ? "server" : "rejected");
-  else plog("Alpha solo v2 stage=%s",alpha_phase==ALPHA_BOOT ? "bootstrap" :
-       alpha_phase==ALPHA_GAME ? "client" : "rejected");
-  return alpha_phase!=ALPHA_REJECT;
+  alpha_server = false;
+  alpha_client = false;
+  return has_backend ? ALPHA_GAME : ALPHA_BOOT;
 }
 
 /* All 36 verified rows and private scalar slots moved together. Only
@@ -4573,109 +4490,106 @@ static bool same_file(HANDLE modfile) {
   return same;
 }
 
-static DWORD WINAPI show_warning(LPVOID param) {
-  (void)param;
-  HMODULE u32 = GetModuleHandleW(L"user32.dll");
-  if (!u32) u32 = LoadLibraryW(L"user32.dll");
-  if (u32) {
-    PFN_MessageBoxW mb = (PFN_MessageBoxW)GetProcAddress(u32, "MessageBoxW");
-    if (mb) {
-      mb(NULL, g_warn_msg, L"BF1BOT", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
-    } else {
-      plog("warning dialog unavailable: MessageBoxW missing (win32=%lu)", GetLastError());
-    }
-  } else {
-    plog("warning dialog unavailable: user32.dll load failed (win32=%lu)", GetLastError());
-  }
-  return 0;
-}
-
-static void warn_user(const WCHAR *message) {
-  size_t cap = sizeof(g_warn_msg) / sizeof(g_warn_msg[0]);
-  wcsncpy(g_warn_msg, message, cap - 1);
-  g_warn_msg[cap - 1] = 0;
-
-  HANDLE t = CreateThread(NULL, 0, show_warning, NULL, 0, NULL);
-  if (t) {
-    CloseHandle(t);
-  } else {
-    plog("warning dialog unavailable (win32=%lu)", GetLastError());
-  }
-}
-
 static void init_mod(void) {
   if (InterlockedCompareExchange(&g_mod_started, 1, 0)) return;
   if (!init_paths()) {
     OutputDebugStringW(L"BF1BOT: proxy path unavailable; System32 passthrough");
     return;
   }
-  alpha_ai = alpha_host();
-  if ((alpha_server || alpha_client) && !alpha_ai) return;
-  bool test5 = !alpha_ai && test5_host();
-  if (!alpha_ai && !test5 && !legacy_host()) return;
-  HANDLE f = CreateFileW(g_modpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-                         FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-  if (f == INVALID_HANDLE_VALUE) return;
-  alpha5 = alpha_ai && file_matches_sha256(f,V05_ALPHA_DLL);
-  if (same_file(f) || ((alpha_server || alpha_client) && !alpha5) || (!alpha5 && !file_matches_sha256(f, alpha_ai ? V04_ALPHA_DLL : test5 ? V04_TEST5_DLL : V03_DLL))) {
-    CloseHandle(f);
+
+  /* Open adjacent bf1bot.dll or dinput8_misaka.dll without FILE_FLAG_OPEN_REPARSE_POINT
+     so Linux/Proton symlinks work seamlessly. */
+  HANDLE f = CreateFileW(g_modpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                         NULL, OPEN_EXISTING, 0, NULL);
+  if (f == INVALID_HANDLE_VALUE) {
+    plog("MSK DLL not found (checked bf1bot.dll / dinput8_misaka.dll); System32 passthrough");
     return;
   }
-  if (alpha_client) plog("Alpha v0.5 client verified");
-  else if (alpha_server) plog("Alpha v0.5 server verified");
-  else if (alpha5) plog("Alpha v0.5 solo verified");
+  if (same_file(f)) {
+    CloseHandle(f);
+    plog("MSK DLL resolves to self; skipping load");
+    return;
+  }
+
+  bool is_v05_dll = file_matches_sha256(f, V05_ALPHA_DLL);
+  bool is_v04_alpha_dll = !is_v05_dll && file_matches_sha256(f, V04_ALPHA_DLL);
+  bool is_test5_dll = !is_v05_dll && !is_v04_alpha_dll && file_matches_sha256(f, V04_TEST5_DLL);
+  bool is_v03_dll = !is_v05_dll && !is_v04_alpha_dll && !is_test5_dll && file_matches_sha256(f, V03_DLL);
+
   HMODULE m = LoadLibraryW(g_modpath);
   DWORD err = m ? 0 : GetLastError();
   CloseHandle(f);
-  if (m && alpha5 && alpha_phase!=ALPHA_SERVER && !alpha_baseline() &&
-      (alpha_client || (alpha_phase==ALPHA_GAME && !upstream_only())) &&
-      !alpha5_horse_report((Addr)GetModuleHandleW(NULL)))
-    plog("alpha5 horse report unavailable: client layout or installation failed");
-  if (alpha_client) {
-    if (m && alpha5) {
-      WCHAR flag[2];
-      bool players=a5_local_controls() ||
-        (GetEnvironmentVariableW(L"BF1BOT_ALPHA_PLAYER_ELITE",flag,ARRAYSIZE(flag))==1 && flag[0]==L'1');
-      if (players && alpha_phase!=ALPHA_SERVER && !a5_player_start((Addr)GetModuleHandleW(NULL),true,false))
-        plog("alpha5 player_elite stage=unavailable client layout or installation failed");
-    }
-    return;
-  }
-  if (alpha_ai && alpha_phase==ALPHA_BOOT) {
-    plog("Alpha bootstrap module=%s error=%lu",m ? "loaded" : "failed",err);
-    return;
-  }
-  if (alpha_ai || test5) { start_test5(m); return; }
-  /* The certified upstream still initializes in stock mode. No patch log,
-     readiness probe, worker, scheduler or observer is started. */
-  if (upstream_only()) return;
-  plog("=== dinput8 proxy attach revision=%s version=%s commit=%s ===",
-       PATCH_STRING(BF1BOT_PATCH_REV), BF1BOT_PRODUCT_VERSION, BF1BOT_GIT_COMMIT);
 
-  HMODULE pinned = NULL;
-  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                          (const WCHAR *)g_self, &pinned)) {
-    plog("cannot pin proxy; System32 passthrough (win32=%lu)", GetLastError());
-    return;
-  }
+  g_msk_mod = m;
+  linux_compat_set_mod(m);
 
-  plog("LoadLibraryW(adjacent bf1bot.dll) -> %p win32=%lu", (void *)m, err);
   if (!m || m == g_self) {
-    plog("offline mod unavailable; System32 passthrough");
-    if (!m) {
-      WCHAR message[256];
-      swprintf(message, sizeof(message) / sizeof(*message),
-               L"原版 bf1bot.dll 加载失败（Windows 错误 %lu）。\n"
-               L"请核对游戏目录中的 bf1bot.dll 是否来自完整的 BF1BOT v0.3 原版包，并检查依赖文件是否齐全。\n"
-               L"本次已使用系统 DirectInput。", err);
-      warn_user(message);
-    }
+    plog("LoadLibraryW(MSK DLL) failed: %p win32=%lu", (void *)m, err);
     return;
   }
 
-  g_certified_mod = m;
-  spot_game = (Addr)GetModuleHandleW(NULL);
-  do_patch_work(m);
+  if ((is_v05_dll || is_v04_alpha_dll) && host_matches(V04_ALPHA_EXE)) {
+    alpha_ai = true;
+    alpha5 = is_v05_dll;
+    alpha_phase = detect_alpha_phase();
+    WCHAR *log_slash = wcsrchr(g_logpath, L'\\');
+    if (log_slash) wcscpy(log_slash + 1, L"bf1bot_test5.log");
+    if (alpha_client) plog("Alpha v0.5 LAN client stage=%d", alpha_phase);
+    else if (alpha_server) plog("Alpha server v5 stage=server");
+    else plog("Alpha solo v2 stage=%s", alpha_phase == ALPHA_BOOT ? "bootstrap" : "client");
+    if (alpha5) {
+      if (alpha_client) plog("Alpha v0.5 client verified");
+      else if (alpha_server) plog("Alpha v0.5 server verified");
+      else plog("Alpha v0.5 solo verified");
+    }
+    if (alpha5 && alpha_phase != ALPHA_SERVER && !alpha_baseline() &&
+        (alpha_client || (alpha_phase == ALPHA_GAME && !upstream_only())) &&
+        !alpha5_horse_report((Addr)GetModuleHandleW(NULL)))
+      plog("alpha5 horse report unavailable: client layout or installation failed");
+    if (alpha_client) {
+      if (alpha5) {
+        WCHAR flag[2], config[PATH_CAP];
+        wcscpy(config, g_selfpath);
+        WCHAR *cfg_slash = wcsrchr(config, L'\\');
+        if (cfg_slash) wcscpy(cfg_slash + 1, L"config.txt");
+        bool players = a5_local_controls() ||
+          (GetEnvironmentVariableW(L"BF1BOT_ALPHA_PLAYER_ELITE", flag, ARRAYSIZE(flag)) == 1 && flag[0] == L'1') ||
+          GetPrivateProfileIntW(L"OfflineAI", L"ElitePlayers", 1, config) == 1;
+        if (players && alpha_phase != ALPHA_SERVER && !a5_player_start((Addr)GetModuleHandleW(NULL), true, false))
+          plog("alpha5 player_elite stage=unavailable client layout or installation failed");
+      }
+      return;
+    }
+    if (alpha_phase == ALPHA_BOOT) {
+      plog("Alpha bootstrap module=loaded error=%lu", err);
+      return;
+    }
+    start_test5(m);
+    return;
+  }
+
+  if (is_test5_dll && test5_host()) {
+    start_test5(m);
+    return;
+  }
+
+  if (is_v03_dll && legacy_host()) {
+    if (upstream_only()) return;
+    plog("=== dinput8 proxy attach revision=%s version=%s commit=%s ===",
+         PATCH_STRING(BF1BOT_PATCH_REV), BF1BOT_PRODUCT_VERSION, BF1BOT_GIT_COMMIT);
+    HMODULE pinned = NULL;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                            (const WCHAR *)g_self, &pinned)) {
+      plog("cannot pin proxy; System32 passthrough (win32=%lu)", GetLastError());
+      return;
+    }
+    g_certified_mod = m;
+    spot_game = (Addr)GetModuleHandleW(NULL);
+    do_patch_work(m);
+    return;
+  }
+
+  plog("Linux compat active; MSK DLL loaded (%p) without gameplay hooks (unmatched build or native host)", (void *)m);
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
@@ -4683,10 +4597,16 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
   if (reason == DLL_PROCESS_ATTACH) {
     DisableThreadLibraryCalls(hinst);
     g_self = (HMODULE)hinst;
+    linux_compat_install(hinst);
     init_mod();
   } else if (reason==DLL_PROCESS_DETACH) {
     if (end_period) end_period(1);
-    if (t5_panel) UnmapViewOfFile(t5_panel);
+    if (t5_panel) {
+      t5_panel->signature = 0;
+      t5_panel->unix_ms = 0;
+      UnmapViewOfFile(t5_panel);
+      t5_panel = NULL;
+    }
     if (t5_panel_file) CloseHandle(t5_panel_file);
   }
   return TRUE;
@@ -4708,6 +4628,15 @@ static HMODULE real_dinput8(void) {
   return InitOnceExecuteOnce(&g_real_once, init_real, NULL, NULL) ? g_real : NULL;
 }
 
+static FARPROC resolve_dinput8_export(const char *name) {
+  if (g_msk_mod && g_msk_mod != g_self) {
+    FARPROC fn = GetProcAddress(g_msk_mod, name);
+    if (fn) return fn;
+  }
+  HMODULE r = real_dinput8();
+  return r ? GetProcAddress(r, name) : NULL;
+}
+
 extern HRESULT WINAPI DirectInput8Create(HINSTANCE hinst, DWORD dwVersion, const IID *riidltf, LPVOID *ppvOut, LPUNKNOWN punkOuter);
 extern void *WINAPI GetdfDIJoystick(void);
 extern HRESULT WINAPI DllCanUnloadNow(void);
@@ -4716,39 +4645,27 @@ extern HRESULT WINAPI DllRegisterServer(void);
 extern HRESULT WINAPI DllUnregisterServer(void);
 
 HRESULT WINAPI DirectInput8Create(HINSTANCE hinst, DWORD dwVersion, const IID *riidltf, LPVOID *ppvOut, LPUNKNOWN punkOuter) {
-  HMODULE r = real_dinput8();
-  if (!r) return E_FAIL;
-  PFN_DirectInput8Create f = (PFN_DirectInput8Create)(void (*)(void))GetProcAddress(r, "DirectInput8Create");
+  PFN_DirectInput8Create f = (PFN_DirectInput8Create)(void (*)(void))resolve_dinput8_export("DirectInput8Create");
   if (!f) return E_FAIL;
   return f(hinst, dwVersion, riidltf, ppvOut, punkOuter);
 }
 void *WINAPI GetdfDIJoystick(void) {
-  HMODULE r = real_dinput8();
-  if (!r) return NULL;
-  PFN_GetdfDIJoystick f = (PFN_GetdfDIJoystick)(void (*)(void))GetProcAddress(r, "GetdfDIJoystick");
+  PFN_GetdfDIJoystick f = (PFN_GetdfDIJoystick)(void (*)(void))resolve_dinput8_export("GetdfDIJoystick");
   return f ? f() : NULL;
 }
 HRESULT WINAPI DllCanUnloadNow(void) {
-  HMODULE r = real_dinput8();
-  if (!r) return S_FALSE;
-  PFN_DllCanUnloadNow f = (PFN_DllCanUnloadNow)GetProcAddress(r, "DllCanUnloadNow");
+  PFN_DllCanUnloadNow f = (PFN_DllCanUnloadNow)resolve_dinput8_export("DllCanUnloadNow");
   return f ? f() : S_FALSE;
 }
 HRESULT WINAPI DllGetClassObject(const IID *rclsid, const IID *riid, LPVOID *ppv) {
-  HMODULE r = real_dinput8();
-  if (!r) return E_FAIL;
-  PFN_DllGetClassObject f = (PFN_DllGetClassObject)GetProcAddress(r, "DllGetClassObject");
-  return f ? f(rclsid, riid, ppv) : E_FAIL;
+  PFN_DllGetClassObject f = (PFN_DllGetClassObject)resolve_dinput8_export("DllGetClassObject");
+  return f ? f(rclsid, riid, ppv) : CLASS_E_CLASSNOTAVAILABLE;
 }
 HRESULT WINAPI DllRegisterServer(void) {
-  HMODULE r = real_dinput8();
-  if (!r) return E_FAIL;
-  PFN_DllRegisterServer f = (PFN_DllRegisterServer)GetProcAddress(r, "DllRegisterServer");
-  return f ? f() : E_FAIL;
+  PFN_DllRegisterServer f = (PFN_DllRegisterServer)resolve_dinput8_export("DllRegisterServer");
+  return f ? f() : S_OK;
 }
 HRESULT WINAPI DllUnregisterServer(void) {
-  HMODULE r = real_dinput8();
-  if (!r) return E_FAIL;
-  PFN_DllUnregisterServer f = (PFN_DllUnregisterServer)GetProcAddress(r, "DllUnregisterServer");
-  return f ? f() : E_FAIL;
+  PFN_DllUnregisterServer f = (PFN_DllUnregisterServer)resolve_dinput8_export("DllUnregisterServer");
+  return f ? f() : S_OK;
 }

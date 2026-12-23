@@ -8,12 +8,36 @@ typedef struct {
   struct { DWORD ticket,state; } slots[255];
   volatile LONG64 shortcut;
   DWORD player_elites;
+  DWORD server_pid;
+  volatile LONG64 unix_ms;
 } T5Panel;
 _Static_assert(offsetof(T5Panel,slots)==24 && sizeof(T5Panel)<=4096,"server panel layout");
-/* Keep a handle for the lifetime of the host. A view alone does not
-   keep the mapping name visible to a newly opened console. */
+/* Keep a handle for the lifetime of the host. Backed by adjacent bf1bot_panel.shm
+   so native Linux tools can mmap() it directly alongside Wine clients. */
 static HANDLE t5_panel_file;
 static T5Panel *t5_panel;
+
+static LONG64 t5_unix_ms(void) {
+  FILETIME ft;
+  GetSystemTimeAsFileTime(&ft);
+  ULARGE_INTEGER ui = {.LowPart = ft.dwLowDateTime, .HighPart = ft.dwHighDateTime};
+  return ui.QuadPart > 116444736000000000ULL
+    ? (LONG64)((ui.QuadPart - 116444736000000000ULL) / 10000ULL)
+    : 0;
+}
+
+static bool t5_panel_path(WCHAR *out, size_t cap) {
+  if (!g_selfpath[0]) return false;
+  WCHAR *bs = wcsrchr(g_selfpath, L'\\');
+  WCHAR *fs = wcsrchr(g_selfpath, L'/');
+  WCHAR *slash = (bs && fs) ? (bs > fs ? bs : fs) : (bs ? bs : fs);
+  if (!slash) return false;
+  size_t len = (size_t)(slash - g_selfpath) + 1;
+  if (len + 20 > cap) return false;
+  memcpy(out, g_selfpath, len * sizeof(WCHAR));
+  wcscpy(out + len, L"bf1bot_panel.shm");
+  return true;
+}
 static struct {
   Addr id,player,vehicle,body;
   DWORD ticket;
@@ -24,17 +48,34 @@ static struct {
 static DWORD t5_ticket;
 
 static void t5_open_panel(void) {
-  WCHAR name[96];
+  WCHAR name[96], path[PATH_CAP];
   swprintf(name,ARRAYSIZE(name),L"Local\\BF1BOT-v05-server-%lu",GetCurrentProcessId());
-  HANDLE file=CreateFileMappingW(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,4096,name);
+  HANDLE backing = INVALID_HANDLE_VALUE;
+  if (t5_panel_path(path, ARRAYSIZE(path))) {
+    backing = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (backing != INVALID_HANDLE_VALUE) {
+      LARGE_INTEGER sz = {.QuadPart = 4096};
+      SetFilePointerEx(backing, sz, NULL, FILE_BEGIN);
+      SetEndOfFile(backing);
+    }
+  }
+  HANDLE file=CreateFileMappingW(backing,NULL,PAGE_READWRITE,0,4096,name);
+  if (backing != INVALID_HANDLE_VALUE) CloseHandle(backing);
   if (!file) { plog("server panel mapping failed error=%lu",GetLastError()); return; }
   if (GetLastError()!=ERROR_ALREADY_EXISTS)
     t5_panel=MapViewOfFile(file,FILE_MAP_WRITE,0,0,4096);
   if (!t5_panel) { CloseHandle(file); plog("server panel mapping unavailable"); return; }
+  memset(t5_panel, 0, 4096);
   t5_panel_file=file;
   t5_ticket=GetTickCount();
   t5_panel->player_elites=a5_player_enabled;
+  t5_panel->server_pid=GetCurrentProcessId();
+  t5_panel->tick=(DWORD)GetTickCount64();
+  t5_panel->unix_ms=t5_unix_ms();
   t5_panel->signature=0x354b534d;
+  plog("server panel ready shm=bf1bot_panel.shm pid=%lu", GetCurrentProcessId());
 }
 
 static void t5_server_reset(void) {
@@ -44,7 +85,8 @@ static void t5_server_reset(void) {
   t5_pending_team.player=0;
   if (t5_panel) {
     InterlockedIncrement(&t5_panel->sequence);
-    t5_panel->tick=0;
+    t5_panel->tick=(DWORD)GetTickCount64();
+    t5_panel->unix_ms=t5_unix_ms();
     memset(t5_panel->slots,0,sizeof t5_panel->slots);
     InterlockedExchange64(&t5_panel->request,0);
     InterlockedExchange64(&t5_panel->shortcut,0);
@@ -84,6 +126,7 @@ static void t5_server_roster(const T5Guests *next,ULONGLONG now) {
   if (!t5_panel) return;
   InterlockedIncrement(&t5_panel->sequence);
   t5_panel->tick=(DWORD)now;
+  t5_panel->unix_ms=t5_unix_ms();
   t5_panel->flags=(t5_priority&(T5_SEATS|T5_TEAMS))|(t5_fixed_yield ? 4u : 0u)|
                   (a5_dismount && (t5_priority&T5_SEATS) ? 8u : 0u)|16u; /* live team requests */
   memset(t5_panel->slots,0,sizeof t5_panel->slots);
@@ -212,19 +255,40 @@ static DWORD WINAPI a5_local_keys(void *arg) {
 /* Use the running server's startup decision, even if the user has already
    edited config.txt for the next launch. Older hosts leave the tail zero. */
 static bool a5_local_controls(void) {
+  if (alpha_phase==ALPHA_SERVER) return false;
+  HANDLE file = NULL;
   WCHAR text[16];
   DWORD n=GetEnvironmentVariableW(L"BF1BOT_ALPHA_LOCAL_PID",text,ARRAYSIZE(text));
-  if (!n || n>=ARRAYSIZE(text) || wcsspn(text,L"0123456789")!=n) return false;
-  DWORD pid=wcstoul(text,NULL,10);
-  if (!pid || alpha_phase==ALPHA_SERVER) return false;
-  WCHAR name[96];
-  swprintf(name,ARRAYSIZE(name),L"Local\\BF1BOT-v05-server-%lu",pid);
-  HANDLE file=OpenFileMappingW(FILE_MAP_WRITE,FALSE,name);
-  if (!file) { plog("alpha5 local controls unavailable error=%lu",GetLastError()); return false; }
+  if (n && n<ARRAYSIZE(text) && wcsspn(text,L"0123456789")==n) {
+    DWORD pid=wcstoul(text,NULL,10);
+    if (pid) {
+      WCHAR name[96];
+      swprintf(name,ARRAYSIZE(name),L"Local\\BF1BOT-v05-server-%lu",pid);
+      file=OpenFileMappingW(FILE_MAP_WRITE,FALSE,name);
+    }
+  }
+  if (!file) {
+    WCHAR path[PATH_CAP];
+    if (t5_panel_path(path, ARRAYSIZE(path))) {
+      HANDLE disk = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+      if (disk != INVALID_HANDLE_VALUE) {
+        file = CreateFileMappingW(disk, NULL, PAGE_READWRITE, 0, 4096, NULL);
+        CloseHandle(disk);
+      }
+    }
+  }
+  if (!file) return false;
   T5Panel *panel=MapViewOfFile(file,FILE_MAP_WRITE,0,0,4096);
   CloseHandle(file);
   if (!panel) { plog("alpha5 local panel unavailable"); return false; }
-  bool players=panel->signature==0x354b534d && panel->player_elites==1;
+  LONG64 age = t5_unix_ms() - panel->unix_ms;
+  if (panel->signature!=0x354b534d || (panel->unix_ms && (age < -5000 || age > 5000))) {
+    UnmapViewOfFile(panel);
+    return false;
+  }
+  bool players=panel->player_elites==1;
   if (alpha_phase!=ALPHA_GAME) {
     UnmapViewOfFile(panel);
     return players;
