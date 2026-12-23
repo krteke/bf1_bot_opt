@@ -1,9 +1,4 @@
-# ============================================================
-# BF1BOT AI Patch - 禁止入库清单
-# 本仓库只允许"纯源码 / 补丁配置 / 文档"，任何二进制与闭源产物一律排除
-# ============================================================
-
-# ---- 编译产物 / 二进制（含原模组闭源文件、内存镜像、IDA 数据库） ----
+# Binaries & build outputs
 *.dll
 *.exe
 *.bin
@@ -13,6 +8,7 @@
 *.pdb
 *.obj
 *.o
+*.d
 *.lib
 *.so
 *.dmp
@@ -20,40 +16,27 @@
 *.7z
 *.rar
 *.bak*
-bf1bot.dll
-dinput8.dll
-
-# ---- 生成的测试夹具（由 dumpwork/make_stub.py 重建） ----
-dumpwork/stub_bf1bot_sites.h
-
-# ---- 游戏运行日志 / 临时测试目录 ----
-*.log
-bf1bot_logs/
-reports/
-harness-test*/
-expect-test/
-_v32_tmp/
+*.shm
+proxy/build/
 build/
 out/
 
-# ---- Python ----
+# Runtime logs & temp directories
+*.log
+bf1bot_logs/
+reports/
+
+# Python
 __pycache__/
+panel/__pycache__/
 *.pyc
 *.pyo
 .venv/
 venv/
 
-# ---- 编辑器 / 系统 ----
+# Editor / OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
 desktop.ini
-
-# ---- 本地工具运行产物（视觉/代理等，不应入库） ----
-.dsh-vision-router/
-
-# ---- GUI 本地状态 / 用户预设 / 诊断日志 ----
-gui/.gui_state.json
-gui/presets/user/
-bf1bot_logs/

@@ -1,4 +1,4 @@
-/* Compact export of gui/data/class_equipment.json: one row per asset family. */
+/* Compact export of panel/data/class_equipment.json: one row per asset family. */
 {"BARM1918", ENTENTE},
 {"BerettaM1915", ENTENTE},
 {"BerettaM1918", ENTENTE},

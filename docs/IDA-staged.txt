@@ -1,7 +1,0 @@
-0B9C01: e8 5a d2 fa ff | call    sub_180066E60 | 0B9C06: mov     rcx, [r14+8]
-058DAC: e8 df e5 06 00 | call    sub_1800C7390 | 058DB1: mov     rdx, [rbx+70h]
-058E43: e8 38 79 02 00 | call    sub_180080780 | 058E48: test    al, al
-0B9C01 installed: e8 fa 63 05 00 call    near ptr unk_1820563FF | relay ff 25 00 00 00 00 jmp     cs:qword_182056405
-058DAC installed: e8 5f 72 0b 00 call    near ptr unk_1821B7264 | relay ff 25 00 00 00 00 jmp     cs:qword_1821B726A
-058E43 installed: e8 d8 71 0b 00 call    near ptr unk_1822B71DD | relay ff 25 00 00 00 00 jmp     cs:qword_1822B71E3
-IDA: 97 retained rows, 3 verified CALL relays, zero mod code-cave writes

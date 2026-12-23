@@ -48,11 +48,11 @@ def scan_running_processes() -> list[dict]:
         parts = [p.decode("utf-8", errors="ignore") for p in raw.split(b"\x00") if p]
         joined = " ".join(parts)
         low = joined.lower()
-        if "bf1_no_drm.exe" not in low and "bf1offline.exe" not in low:
+        if "bf1_no_drm.exe" not in low:
             continue
         # Skip wineserver/python/shell wrappers if they merely mention the exe in another cmd
         exe_token = parts[0].lower() if parts else ""
-        if "bf1_no_drm.exe" not in exe_token and "bf1offline.exe" not in exe_token:
+        if "bf1_no_drm.exe" not in exe_token:
             continue
         if " -server" in low or low.endswith("-server"):
             role = "server"
@@ -197,7 +197,7 @@ def parse_runtime_telemetry(game_dir: Path) -> dict:
         # Focus on the last run (after the last "test5 AI start" or "Alpha v0.5")
         start_idx = 0
         for idx, ln in enumerate(lines):
-            if "test5 AI start " in ln or "Alpha v0.5 " in ln and "verified" in ln:
+            if "test5 AI start " in ln or ("Alpha v0.5" in ln and "verified" in ln):
                 start_idx = idx
         recent_lines = lines[start_idx:]
 

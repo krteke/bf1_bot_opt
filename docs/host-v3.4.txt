@@ -1,4 +1,0 @@
-[17:01:24.360 pid=43396] patch summary: ok=107 fail=0 skipped=0
-[17:01:24.362 pid=43396] spot_hooks installed=3
-[17:01:39.706 pid=43396] spot_hooks watchdog intact=3 total=3
-[17:01:39.706 pid=43396] watchdog end: applied=107 failed=0 total=107

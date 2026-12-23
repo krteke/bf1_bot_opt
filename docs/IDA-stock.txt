@@ -1,4 +1,0 @@
-0B9C01: e8 5a d2 fa ff | call    sub_180066E60 | 0B9C06: mov     rcx, [r14+8]
-058DAC: e8 df e5 06 00 | call    sub_1800C7390 | 058DB1: mov     rdx, [rbx+70h]
-058E43: e8 38 79 02 00 | call    sub_180080780 | 058E48: test    al, al
-IDA: 3 whole original CALL instructions/return boundaries match

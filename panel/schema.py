@@ -9,19 +9,14 @@ import re
 PANEL_DIR = Path(__file__).resolve().parent
 DATA_DIR = PANEL_DIR / "data"
 
-# Known MSK DLL / Host SHA-256 hashes (from gui/upstreams.h)
+# Supported MSK DLL / Host SHA-256 hashes (v0.5 / v0.5.1 + bf1_no_drm.exe 5161504)
 KNOWN_DLLS = {
     "55bba39c8d76a5278f3f5536874038725fbd435aec51bbf4e14e31430f007e4d": "MSK v0.5 Alpha",
-    "b5d2334e66aa25a8f854f5cfa7f7d63ea49aa100fc20216c0e8e22df6a035583": "MSK v0.4 Alpha",
-    "4990f182115d06c779fc6a4a32baeab3c0ea553bbfafecd83f9b82f0472239c9": "MSK v0.4 Test 5",
-    "14b4c1bfd6bfa722a9fec824b031728727295a0ce4680d5e1501b367c1f64659": "MSK v0.4 Test 4",
-    "4516018d57128b9f563f332dd0148bafb064581558170db6907c097c8c10285e": "MSK v0.3",
+    "bd896005008ddb8208ebb9294497e5da8b7edde101de45e9aa87d03d54635fa5": "MSK v0.5.1 Alpha",
 }
 
 KNOWN_HOSTS = {
-    "9191665b7e8221e9ffd759a5474ab75f68d5e421c8ad3f7a03b574e92cee3373": "bf1_no_drm.exe (Alpha 5161504)",
-    "395a7eb7575cfe45be5b38ad4e77bb0223637e7a47960caf37233a5de012b7fb": "bf1_no_drm.exe (Test 4/5 5161504)",
-    "60d78c35b790751205597f717c1a42d6358ee564a859e28ee920f253e63b4383": "BF1OFFLINE.exe (v0.3 3779779)",
+    "9191665b7e8221e9ffd759a5474ab75f68d5e421c8ad3f7a03b574e92cee3373": "bf1_no_drm.exe (5161504)",
 }
 
 GAME_MODES = [
@@ -195,13 +190,8 @@ OFFLINE_AI_FIELDS = [
     {"key": "SampleMovement", "type": "bool", "default": False, "sync": "live", "group": "telemetry", "label": "采样人机移动与性能日志"},
     {"key": "observe_combat", "type": "bool", "default": False, "sync": "live", "group": "telemetry", "label": "记录战斗伤害命中事件"},
 
-    # --- Performance & Scheduling ---
+    # --- Engine Threading ---
     {"key": "EngineProcessors", "type": "int", "min": 0, "max": 24, "step": 4, "default": 0, "sync": "restart", "group": "perf", "label": "引擎工作线程数 (0=自动，需启动参数)"},
-    {"key": "SimulationCores", "type": "bool", "default": False, "sync": "restart", "group": "perf", "label": "动态为模拟线程偏好大缓存/性能核"},
-    {"key": "PreferFastCores", "type": "bool", "default": False, "sync": "restart", "group": "perf", "label": "进程默认偏好大缓存/性能核"},
-    {"key": "high_precision_timer", "type": "bool", "default": False, "sync": "restart", "group": "perf", "label": "高精度 1ms 定时器 (timeBeginPeriod)"},
-    {"key": "boost_priority", "type": "int", "min": 0, "max": 2, "step": 1, "default": 0, "sync": "restart", "group": "perf", "label": "进程优先级 (0=默认, 1=较高, 2=高)"},
-    {"key": "disable_power_throttling", "type": "bool", "default": False, "sync": "restart", "group": "perf", "label": "禁用电源节流"},
 ] + [
     {"key": key, "type": "int", "min": 0, "max": 100, "step": 5, "default": 100, "sync": "live", "group": "claims", "label": label}
     for g in VEHICLE_CLAIM_GROUPS for key, label in g["items"]
@@ -211,7 +201,7 @@ OFFLINE_AI_BY_KEY = {f["key"]: f for f in OFFLINE_AI_FIELDS}
 MATCH_BY_KEY = {(f["section"], f["key"]): f for f in MATCH_FIELDS}
 OPS_BY_KEY = {f["key"]: f for f in OPERATIONS_FIELDS}
 
-# High-level weapon family groups (reused from gui/static/app.js weaponGroups)
+# High-level weapon family groups for ban catalog
 WEAPON_FAMILIES = [
     ("突击兵主武器", [
         ("MP18", "MP 18"), ("Automatico1918", "Automatico M1918"), ("Hellriegel1915", "Hellriegel 1915"),

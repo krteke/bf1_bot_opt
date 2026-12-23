@@ -34,7 +34,6 @@ static void a5_read_rules(const WCHAR *file) {
   if (t5_features&T5_CLAIM) {
     t5_grace=profile_uint_setting(file,s,L"vehicle_spawn_grace_ms",0,30000);
     bool active=t5_grace!=0;
-    fixed_frequency=100;
     for (unsigned i=1;i<CLAIM_KINDS;i++) {
       claim_percent[i]=profile_uint_setting(file,s,claim_types[i].key,100,100);
       if (claim_percent[i]!=100) active=true;
@@ -62,7 +61,7 @@ static BYTE a5_manual(Addr player) {
 /* The first caller is MSK's menu. The others are the host's three mode
    handlers. Exclude automatic assignment and the transfer we issue here. */
 static BYTE a5_menu(Addr service,Addr player,unsigned team,Addr caller) {
-  if (caller!=repair_mod+0xd72e1 && caller!=t5_host+0x14f9b32 &&
+  if (caller!=repair_mod+a5m->team_caller && caller!=t5_host+0x14f9b32 &&
       caller!=t5_host+0x14f9d3f && caller!=t5_host+0x14f9fb1) return 2;
   if (service!=t5_host+0x3a06cf0 || !a5_manual(player) ||
       team!=3-spot_int(player+0x1c34)) return 2;
@@ -77,7 +76,7 @@ static bool a5_team_start(Addr mod,Addr host) {
     {0x14f9f11,8,1,"\x45\x0f\xb6\xe1\x45\x0f\xb6\xf0",R2_VENEER(a5_team_c),(Addr)a5_manual,{0x14f9f19},{0}},
     {0x158073f,9,1,"\x48\xc7\x44\x24\x28\xfe\xff\xff\xff",R2_VENEER(a5_team_request),(Addr)a5_menu,{0x1580748},{0}}
   };
-  return spot_bytes(mod+0xd72cf,"\x49\x8d\x8f\xf0\x6c\xa0\x03\x41\xb1\x01\x44\x8b\xc7\x49\x8b\xd4\xff\xd0",18) &&
+  return spot_bytes(mod+a5m->team_anchor,"\x49\x8d\x8f\xf0\x6c\xa0\x03\x41\xb1\x01\x44\x8b\xc7\x49\x8b\xd4\xff\xd0",18) &&
     spot_bytes(host+0x14f9b28,"\xc6\x44\x24\x20\x01\xe8\xfe\x6b\x08\x00",10) &&
     spot_bytes(host+0x14f9d35,"\xc6\x44\x24\x20\x01\xe8\xf1\x69\x08\x00",10) &&
     spot_bytes(host+0x14f9fa7,"\xc6\x44\x24\x20\x01\xe8\x7f\x67\x08\x00",10) &&
@@ -90,17 +89,17 @@ static bool a5_team_start(Addr mod,Addr host) {
 static void a5_name(Addr manager,Addr player,char *text,Addr caller) {
   (void)manager;
   (void)player;
-  if (caller!=repair_mod+0xe9e95 || !(t5_priority&T5_NAMES)) return;
+  if (caller!=repair_mod+a5m->name_caller || !(t5_priority&T5_NAMES)) return;
   unsigned bot=t5_bot_index(spot_ptr((Addr)text-8));
-  if (bot<254) t5_name(text,24,NULL,bot+1);
+  if (bot<254) t5_name(text,24,bot+1);
 }
 
 static BYTE a5_driver(Addr player,Addr vehicle,unsigned seat,Addr caller) {
   if (seat || (!claim_active && t5_drive) || !t5_active()) return 1;
-  switch (caller-repair_mod) {
-    case 0xe440d: case 0x1877b5: case 0x1889f5: case 0x19abdf: case 0x19c1e4: break;
-    default: return 1;
-  }
+  Addr rel=caller-repair_mod;
+  bool match=false;
+  for (unsigned i=0;i<5;i++) if (rel==a5m->drv_caller[i]) { match=true; break; }
+  if (!match) return 1;
   unsigned team=spot_int(player+0x1c34);
   if (!playing_team(team) || t5_owned(player)<0) return 1;
   enum ClaimKind kind=t5_model(vehicle);
@@ -115,7 +114,7 @@ static BYTE a5_driver(Addr player,Addr vehicle,unsigned seat,Addr caller) {
 
 static void a5_tick(Addr manager) {
   Addr context=spot_ptr(t5_host+0x39c62e0);
-  if (!context || manager!=spot_ptr(context+0x68) || spot_ptr(repair_mod+0x4efab8)!=t5_host) return;
+  if (!context || manager!=spot_ptr(context+0x68) || spot_ptr(repair_mod+a5m->host_base)!=t5_host) return;
   ULONGLONG now=GetTickCount64();
   if (a5_player_enabled) a5_player_world(context,now);
   a5_settings(now);
@@ -168,24 +167,24 @@ static bool a5_host_start(Addr mod,Addr host,const WCHAR *file) {
     {0x15859f1,11,1,"\x48\x8b\xc7\x4c\x8d\x9c\x24\xc0\x00\x00\x00",R2_VENEER(a5_host_hp),(Addr)a5_hp,{0x15859fc},{0}}
   };
   GameplayHook input={0xd56991,5,1,"\xe8\x7a\xcb\xf9\xff",R2_VENEER(p1_call),(Addr)a5_submit,{0xd56996},{0}};
-  if (!spot_bytes(mod+0xe9436,"\x49\x8d\x8d\xc0\x02\x00\x00",7) ||
-      !spot_bytes(mod+0xe944f,"\x48\x8d\x4b\x10",4) ||
-      !spot_bytes(mod+0x21c70a,"\x48\x81\xc1\xc0\x66\xd5\x00",7) ||
-      !spot_bytes(mod+0x1fda9f,"\xff\x15\x83\x1b\x2f\x00",6)) {
-    plog("alpha5 host roster layout mismatch");
+  if (!spot_bytes(mod+a5m->roster_slots,"\x49\x8d\x8d\xc0\x02\x00\x00",7) ||
+      !spot_bytes(mod+a5m->roster_count,a5m->roster_count_bytes,4) ||
+      !spot_bytes(mod+a5m->roster_reg,"\x48\x81\xc1\xc0\x66\xd5\x00",7) ||
+      !spot_bytes(mod+a5m->roster_tramp,a5m->roster_tramp_bytes,6)) {
+    plog("alpha5 host roster layout mismatch (%s)", a5m->label);
     return false;
   }
   repair_mod=mod;
   wcscpy(t5_file,file);
-  t5_setup_priority(mod,host,file,false);
+  t5_setup_priority(mod,host,file);
   a5_settings(GetTickCount64());
   const WCHAR *s=L"OfflineAI";
   a5_seats_ready=spot_bytes(host+0xd48d60,"\x48\x8b\xc4\x41\x56\x48\x83\xec\x70",9) &&
     spot_bytes(host+0xd4e140,"\x48\x8b\xc4\x41\x56\x48\x83\xec\x70",9) &&
-    spot_bytes(mod+0x189f70,"\x48\x89\x5c\x24\x08\x57\x48\x83\xec\x20",10);
+    spot_bytes(mod+a5m->fn_leave,"\x48\x89\x5c\x24\x08\x57\x48\x83\xec\x20",10);
   if (!a5_seats_ready) t5_priority&=~T5_SEATS;
-  else if (spot_bytes(mod+0x1864de,"\x48\x8d\x0d\xdb\xeb\x76\x07",7) &&
-           spot_bytes(mod+0x19a98c,"\x48\x05\x40\xe1\xd4\x00",6))
+  else if (spot_bytes(mod+a5m->dismount_lea,a5m->dismount_lea_bytes,7) &&
+           spot_bytes(mod+a5m->dismount_call,"\x48\x05\x40\xe1\xd4\x00",6))
     a5_dismount=(BYTE (*)(Addr,BYTE,BYTE))(host+0xd4e140);
   a5_copy=(Addr (*)(Addr,const BYTE *))(host+0xd27bd0);
   a5_input=(void (*)(Addr,Addr))(host+0xcf3510);
@@ -207,55 +206,55 @@ static bool a5_host_start(Addr mod,Addr host,const WCHAR *file) {
   GameplayHook name={0xd46253,9,1,"\x49\x8b\xe8\x4c\x8b\xf2\x4c\x8b\xe9",R2_VENEER(a5_host_name),(Addr)a5_name,{0xd4625c},{0}};
   if ((t5_priority&T5_NAMES) &&
       (!spot_bytes(host+0xd46230,"\x48\x8b\xc4\x48\x89\x50\x10\x56\x57\x41\x55\x41\x56\x41\x57\x48\x83\xec\x50",19) ||
-       !spot_bytes(mod+0xe9e41,"\x48\x89\x45\xb0",4) ||
-       !spot_bytes(mod+0xe9e72,"\x4c\x8d\x45\xb8",4) ||
-       !spot_bytes(mod+0xe9e8d,"\x48\x05\x30\x62\xd4\x00\xff\xd0",8) ||
+       !spot_bytes(mod+a5m->name_a,"\x48\x89\x45\xb0",4) ||
+       !spot_bytes(mod+a5m->name_b,"\x4c\x8d\x45\xb8",4) ||
+       !spot_bytes(mod+a5m->name_call,"\x48\x05\x30\x62\xd4\x00\xff\xd0",8) ||
        !gameplay_install(host,1,&name,1,"alpha5 names"))) t5_priority&=~T5_NAMES;
   repair_mod=mod;
   GameplayHook driver={0xd48d81,9,1,"\x41\x8b\xe8\x48\x8b\xf2\x48\x8b\xd9",R2_VENEER(a5_host_driver),(Addr)a5_driver,{0xd48d8a,0xd48d94},{0}};
-  bool vehicles=a5_seats_ready && spot_bytes(mod+0x7e3e0,"\x48\x89\x5c\x24\x08\x48\x89\x6c\x24\x10",10) &&
-    spot_bytes(mod+0x1877ad,"\x48\x05\x60\x8d\xd4\x00\xff\xd0",8) &&
-    spot_bytes(mod+0x1889ed,"\x48\x05\x60\x8d\xd4\x00\xff\xd0",8) &&
-    spot_bytes(mod+0x19abd7,"\x48\x05\x60\x8d\xd4\x00\xff\xd0",8) &&
-    spot_bytes(mod+0x19c1d9,"\x48\x05\x60\x8d\xd4\x00\x45\x8b\xc6\xff\xd0",11) &&
-    spot_bytes(mod+0xe4404,"\x44\x8b\x47\x20\x49\x8b\xcf\xff\xd0",9) &&
+  bool vehicles=a5_seats_ready && spot_bytes(mod+a5m->fn_hull,"\x48\x89\x5c\x24\x08\x48\x89\x6c\x24\x10",10) &&
+    spot_bytes(mod+a5m->drv_call[0],"\x48\x05\x60\x8d\xd4\x00\xff\xd0",8) &&
+    spot_bytes(mod+a5m->drv_call[1],"\x48\x05\x60\x8d\xd4\x00\xff\xd0",8) &&
+    spot_bytes(mod+a5m->drv_call[2],"\x48\x05\x60\x8d\xd4\x00\xff\xd0",8) &&
+    spot_bytes(mod+a5m->drv_call[3],"\x48\x05\x60\x8d\xd4\x00\x45\x8b\xc6\xff\xd0",11) &&
+    spot_bytes(mod+a5m->drv_call[4],"\x44\x8b\x47\x20\x49\x8b\xcf\xff\xd0",9) &&
     gameplay_install(host,1,&driver,1,"alpha5 driver");
   repair_mod=mod;
   bool damage=spot_bytes(host+0x1585675,"\x48\x8b\x46\x08\x4c\x8b\x30",7) &&
     spot_bytes(host+0xd27bd0,"\x48\x89\x5c\x24\x08\x57\x48\x83\xec\x20",10) &&
     gameplay_install(host,1,hit,ARRAYSIZE(hit),"alpha5 soldier");
   repair_mod=mod;
-  a5_position=(BYTE (*)(Addr,SpotVec *))(mod+0xed7c0);
-  a5_held=(Addr (*)(Addr))(mod+0x12a800);
+  a5_position=(BYTE (*)(Addr,SpotVec *))(mod+a5m->fn_position);
+  a5_held=(Addr (*)(Addr))(mod+a5m->fn_held);
   a5_read_action=(float (*)(Addr,unsigned))(host+0xcd86c0);
   a5_write_axis=(void (*)(Addr,unsigned,float))(host+0xcdc080);
   a5_write_button=(void (*)(Addr,unsigned,BYTE))(host+0xcdbe30);
   a5_write_yaw=(void (*)(Addr,float))(host+0x14276f0);
-  bool aim=spot_bytes(mod+0x1de15f,"\x88\x8c\x1f\x0a\x07\x00\x00",7) &&
-    spot_bytes(mod+0x1de34b,"\x48\x05\x80\xc0\xcd\x00",6) &&
-    spot_bytes(mod+0x1de35f,"\x40\x84\xf6\x74\x05\x0f\x28\xd6\xeb\x04\x41\x0f\x28\xd7\xba\x30\x85\xaf\x3c\x48\x8b\xcb\xff\xd0",24) &&
-    spot_bytes(mod+0x1df0c4,"\x49\x81\xc0\xc0\x86\xcd\x00\xba\x30\x85\xaf\x3c\x48\x8b\x4d\x18\x41\xff\xd0",19) &&
-    spot_bytes(mod+0x18d1d6,"\xba\x30\x85\xaf\x3c\x48\x8b\xcb\x48\x8b\x05\xd3\x28\x36\x00\x45\x33\xc0\x48\x05\x30\xbe\xcd\x00\xff\xd0",26) &&
+  bool aim=spot_bytes(mod+a5m->aim_firing,"\x88\x8c\x1f\x0a\x07\x00\x00",7) &&
+    spot_bytes(mod+a5m->aim_axis,"\x48\x05\x80\xc0\xcd\x00",6) &&
+    spot_bytes(mod+a5m->aim_fire,"\x40\x84\xf6\x74\x05\x0f\x28\xd6\xeb\x04\x41\x0f\x28\xd7\xba\x30\x85\xaf\x3c\x48\x8b\xcb\xff\xd0",24) &&
+    spot_bytes(mod+a5m->aim_read,"\x49\x81\xc0\xc0\x86\xcd\x00\xba\x30\x85\xaf\x3c\x48\x8b\x4d\x18\x41\xff\xd0",19) &&
+    spot_bytes(mod+a5m->aim_btn,a5m->aim_btn_bytes,26) &&
     spot_bytes(host+0xcd86c0,"\x40\x53\x48\x83\xec\x10\x4c\x8b\x15\x6b\x12\xc5\x02",13) &&
     spot_bytes(host+0xcdc080,"\x40\x53\x48\x83\xec\x30\x4c\x8b\x15\xab\xd8\xc4\x02",13) &&
     spot_bytes(host+0xcdbe30,"\x40\x57\x48\x83\xec\x10\x4c\x8b\x1d\xfb\xda\xc4\x02",13) &&
-    spot_bytes(mod+0x12a800,"\x40\x53\x48\x83\xec\x20\x48\x81\xc1\xe0\x08\x00\x00",13) &&
-    spot_bytes(mod+0x1de3da,"\x48\x69\xf0\x10\x07\x00\x00\x48\x03\x35\x78\x10\xc0\x00",14) &&
-    spot_bytes(mod+0x1267c5,"\x4a\x8b\x8c\x36\xd8\x04\x00\x00",8) &&
-    spot_bytes(mod+0x126894,"\x4a\x8b\x8c\x36\xe0\x04\x00\x00",8) &&
-    spot_bytes(mod+0xed7c0,"\x48\x89\x5c\x24\x18\x57\x48\x83\xec\x70",10) &&
-    spot_bytes(mod+0x1de673,"\xf3\x41\x0f\x11\xb4\x24\xf0\x04\x00\x00",10) &&
-    spot_bytes(mod+0x1dec15,"\x48\x05\x50\x69\xd5\x00",6) &&
+    spot_bytes(mod+a5m->fn_held,"\x40\x53\x48\x83\xec\x20\x48\x81\xc1\xe0\x08\x00\x00",13) &&
+    spot_bytes(mod+a5m->aim_states,a5m->aim_states_bytes,14) &&
+    spot_bytes(mod+a5m->aim_tgt0,"\x4a\x8b\x8c\x36\xd8\x04\x00\x00",8) &&
+    spot_bytes(mod+a5m->aim_tgt1,"\x4a\x8b\x8c\x36\xe0\x04\x00\x00",8) &&
+    spot_bytes(mod+a5m->fn_position,"\x48\x89\x5c\x24\x18\x57\x48\x83\xec\x70",10) &&
+    spot_bytes(mod+a5m->aim_angles,"\xf3\x41\x0f\x11\xb4\x24\xf0\x04\x00\x00",10) &&
+    spot_bytes(mod+a5m->aim_submit,"\x48\x05\x50\x69\xd5\x00",6) &&
     spot_bytes(host+0x14276f0,"\xf3\x0f\x11\x89\xf4\x00\x00\x00\xc3",9) &&
     spot_bytes(host+0xcf3510,"\x48\x8b\xc1\x8b\x0d\x33\x64\xc3\x02",9) &&
     gameplay_install(host,1,&input,1,"alpha5 firing");
   repair_mod=mod;
   GameplayHook smoke={0xd2e4d9,10,1,"\x4c\x89\x44\x24\x28\x4c\x89\x4c\x24\x30",
     R2_VENEER(a5_host_smoke),(Addr)a5_detonate,{0xd2e4e3},{0}};
-  a5_smoke_ready=aim && spot_bytes(mod+0x1314f6,"\x48\x8d\x05\xe3\xde\xbe\x07",7) &&
-    spot_bytes(mod+0x13186a,"\x48\x8d\x8b\xb8\xe6\xc6\x02\x48\x3b\xc1",10) &&
-    spot_bytes(mod+0x131882,"\x48\x8d\x8b\xc8\xbc\xdf\x02\x48\x3b\xc1",10) &&
-    spot_bytes(mod+0x1318aa,"\x48\x8d\x88\xe0\x00\x00\x00\xe8\x4a\x57\x0f\x00",12) &&
+  a5_smoke_ready=aim && spot_bytes(mod+a5m->smoke_lea,a5m->smoke_lea_bytes,7) &&
+    spot_bytes(mod+a5m->smoke_vt1,"\x48\x8d\x8b\xb8\xe6\xc6\x02\x48\x3b\xc1",10) &&
+    spot_bytes(mod+a5m->smoke_vt2,"\x48\x8d\x8b\xc8\xbc\xdf\x02\x48\x3b\xc1",10) &&
+    spot_bytes(mod+a5m->smoke_call,a5m->smoke_call_bytes,12) &&
     spot_bytes(host+0x13b1e79,"\x48\x8b\x41\x30\x48\x8b\x80\xb8\x00\x00\x00\x48\x89\x44\x24\x60",16) &&
     spot_bytes(host+0x13b21e0,"\x4c\x89\x74\x24\x50",5) &&
     spot_bytes(host+0x13b2228,"\x4c\x8b\xcb\x48\x8d\x55\xb0\x48\x8b\x4c\x24\x60\xe8\x47\xc2\x97\xff",17) &&
@@ -269,10 +268,6 @@ static bool a5_host_start(Addr mod,Addr host,const WCHAR *file) {
   a5_rules_ready=true;
   a5_read_rules(file);
   if (alpha_server) t5_open_panel();
-  request_timer=GetPrivateProfileIntW(s,L"high_precision_timer",0,file)==1;
-  apply_timer_request();
-  apply_process_options(profile_uint_setting(file,s,L"boost_priority",0,2),
-                        GetPrivateProfileIntW(s,L"disable_power_throttling",0,file)==1);
   plog("alpha5 host roster=1 damage=%u aim=%u seats=%u panel=%u giant=%u loadout=%u cavalry=%u vehicles=%u names=%u smoke=%u reaction=%u team_hook=%u smoke_hook=%u",damage,aim,
        (t5_priority&T5_SEATS)!=0,t5_panel!=NULL,a5_dismount!=NULL && (t5_priority&T5_SEATS),
        t5_loadout_ready,aim,vehicles,(t5_priority&T5_NAMES)!=0,sight_smoke,sight_reaction_ms,a5_team_ready,a5_smoke_ready);

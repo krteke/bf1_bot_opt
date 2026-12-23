@@ -80,7 +80,7 @@ static void a5_inventory(Addr player,Addr body,int bot) {
   for (unsigned i=0;i<ARRAYSIZE(slots);i++) {
     unsigned slot=slots[i];
     Addr asset=slot<count ? spot_ptr(bounds[0]+slot*0x60+8) : 0;
-    if (!asset && bot>=0) asset=spot_ptr(repair_mod+0x7d1f3b0+bot*0x80+slot*8);
+    if (!asset && bot>=0) asset=spot_ptr(repair_mod+a5m->data_bot_inv+bot*0x80+slot*8);
     if (asset && sight_asset_contains(asset,"smoke")) a5_register_smoke(body,slot);
   }
 }
@@ -117,7 +117,7 @@ static void a5_release_trigger(Addr input,unsigned reason) {
 
 static bool a5_shotgun(A5Track *track,unsigned bot) {
   Addr asset=t5_primary[bot];
-  if (!asset) asset=spot_ptr(repair_mod+0x7d1f3b0+bot*0x80);
+  if (!asset) asset=spot_ptr(repair_mod+a5m->data_bot_inv+bot*0x80);
   if (asset!=track->primary) {
     track->primary=asset;
     track->shotgun=asset && sight_asset_contains(asset,"/Shotguns/");
@@ -228,10 +228,10 @@ static unsigned a5_target(A5Track *track,Addr state,unsigned bot,T5Command *cmd,
 
 static void a5_fire_at(Addr player,Addr input,ULONGLONG now) {
   int i=t5_owned(player);
-  if (i<0 || !t5_active() || input!=repair_mod+0x776f360+(Addr)i*0x1000) return;
+  if (i<0 || !t5_active() || input!=repair_mod+a5m->data_bot_inputs+(Addr)i*0x1000) return;
   Addr soldier=spot_ptr(player+0x1d18);
   if (!soldier || t5_mounted(player)) return;
-  Addr states=spot_ptr(repair_mod+0xddf460);
+  Addr states=spot_ptr(repair_mod+a5m->data_bot_states);
   Addr state=states+(Addr)i*0x710;
   BYTE firing;
   if (!states || !spot_read(state+0x70a,&firing,1)) return;

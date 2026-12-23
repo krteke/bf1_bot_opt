@@ -892,16 +892,16 @@
       updateSaveBar();
     });
     $("btnPerf64").addEventListener("click", () => {
-      Object.assign(S.draft.offline, { SimulationCores: true, PreferFastCores: false, EngineProcessors: 0, high_precision_timer: true, boost_priority: 1, disable_power_throttling: true });
+      S.draft.offline.EngineProcessors = 0;
       renderRulesTab();
       updateSaveBar();
-      toast("已应用 64 人性能建议");
+      toast("已设为 64 人推荐（引擎线程自动）");
     });
     $("btnPerf128").addEventListener("click", () => {
-      Object.assign(S.draft.offline, { SimulationCores: true, PreferFastCores: false, EngineProcessors: 16, high_precision_timer: true, boost_priority: 2, disable_power_throttling: true });
+      S.draft.offline.EngineProcessors = 16;
       renderRulesTab();
       updateSaveBar();
-      toast("已应用 128 人性能建议（注意复制新版启动参数）");
+      toast("已设为 128 人优化（引擎 16 线程，注意复制新版启动参数）");
     });
 
     // Launch input updates

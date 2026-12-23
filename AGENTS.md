@@ -1,66 +1,46 @@
 # AGENTS.md
 
-BF1BOT AI Patch 是面向 Windows x64 的 Public Beta 开源项目，适配上游 `BF1BOT_3779779 Pre-Alpha v0.3`。
+## Scope & Target Environment
 
-根目录 `AGENTS.md` 是仓库**唯一** AI 代理工作指引，禁止另建 `agent.md` 或其他分身指引文件。所有操作以用户当次授权和明确任务范围为准。
+- **Platform**: Linux only via Proton (`proton-cachyos-slr` at `/usr/share/steam/compatibilitytools.d/proton-cachyos-slr`). Windows host compatibility is explicitly out of scope.
+- **Target Binaries**:
+  - Host: `bf1_no_drm.exe` (BF1 build `5161504`, SHA-256 `9191665b7e8221e9ffd759a5474ab75f68d5e421c8ad3f7a03b574e92cee3373`).
+  - Mod DLL: MSK Alpha `v0.5` (`55bba39c8d76a5278f3f5536874038725fbd435aec51bbf4e14e31430f007e4d`) and `v0.5.1` (`bd896005008ddb8208ebb9294497e5da8b7edde101de45e9aa87d03d54635fa5`), loaded from adjacent `bf1bot.dll` or `dinput8_misaka.dll`.
+- **Deliverables**:
+  - Single merged proxy DLL: `proxy/dinput8.dll`
+  - Standalone zero-dependency management panel: `panel/`
 
----
+## Architecture
 
-## 1. 版本与发行红线
+### `proxy/` (C + x86-64 GAS, built with `x86_64-w64-mingw32-gcc`)
+- `proxy/linux/` + `proxy/minhook/`: Linux/Proton compatibility layer installed on `DLL_PROCESS_ATTACH` before loading the MSK DLL (XCA decompression bridge for native `cabinet.dll`, `kernelbase`/`kernel32` CpuSet EAT extension, `WinVerifyTrust` redirect `bf1_no_drm.exe` -> `bf1.exe`, `-dataPath` injection into child processes).
+- `proxy/alpha5_mod.inc`: Dual-version `A5ModLayout` tables (`a5_mod_v05`, `a5_mod_v051`, active pointer `a5m`) containing all 44 verified code anchors, 8 MSK helper function RVAs, and 14 data/BSS global RVAs. Never hardcode single-version MSK RVAs outside `alpha5_mod.inc`.
+- `proxy/proxy.c`: Entry point, SHA-256 verification, `detect_alpha_phase()` (distinguishing bootstrap vs active solo/client/dedicated-server processes), memory/page primitives, `gameplay_install()`, and 6 `dinput8` export forwarders.
+- `proxy/repair.S`: 15 x86-64 RIP-local veneers (`a5_horse_report`, `a5_host_tick`, `a5_host_hit`, `a5_host_hp`, `a5_host_smoke`, `a5_host_kit`, `a5_host_permission`, `a5_host_deploy`, `a5_host_name`, `a5_host_driver`, `a5_team_a`, `a5_team_b`, `a5_team_c`, `a5_team_request`, `p1_call`).
+- `proxy/alpha5_server.inc`: File-backed 4096-byte shared memory (`bf1bot_panel.shm`) with seqlock + 64-bit action/shortcut mailboxes so both the Linux web panel (`mmap`) and Wine client (`a5_local_keys` thread) communicate with the dedicated server.
 
-- **唯一发行号来源**：根目录 [`VERSION`](VERSION) 仅含一行无 `v` 前缀的 ASCII SemVer（例如 `0.5.1-beta.1`），是所有组件、GUI、日志、资源导出和打包的唯一项目发行号。
-- **不擅自改号**：普通开发与修 bug 不修改 `VERSION`；版本推进严格按 [docs/版本管理与发行.md](docs/版本管理与发行.md) 与 [docs/CHANGELOG.md](docs/CHANGELOG.md) 执行（`0.x` 引入新功能递增 MINOR，同轮小修递增 `beta.N`）。
-- **独立元数据边界**（严禁互相混用）：
+### `panel/` (Python 3 stdlib + vanilla HTML/CSS/JS)
+- `panel/server.py`: Local HTTP server (`127.0.0.1:18765`).
+- `panel/schema.py`: Supported hashes, `[Match]`/`[Bots]`/`[Player]`/`[Network]`/`[Operations]`/`[OfflineAI]` schema, weapon/gadget catalogs, built-in presets, and validators.
+- `panel/config_store.py`: Comment- and credential-preserving INI read/write, `MapList.txt` sync, `bf1bot_names.txt`, atomic writes, backups/rollback, and Proton launch command generation.
+- `panel/live_sync.py`: `/proc` scanning for `bf1_no_drm.exe`, `bf1bot_panel.shm` seqlock reader & action writer, and log telemetry parser (`bf1bot_test5.log`, `bf1_proxy.log`, `bf1_proxy_server.log`).
 
-| 维度 | 含义 / 当前口径 | 来源 |
-| :--- | :--- | :--- |
-| 项目发行号 | SemVer 2.0.0（无 `v`）；标签为 `v<VERSION>` | 根目录 `VERSION` |
-| 上游模组 | `BF1BOT_3779779 Pre-Alpha v0.3`（闭源，不入库） | 外部前置 |
-| 补丁基线 | `v3.5`（113 条基础热补丁） | `patches/bf1bot_patches.txt` |
-| 扩展与默认条数 | 默认含走廊 3 条共 116 条，全选共 119 条 | `patches/extensions/*.json` |
-| 配置格式 | `config_schema=1` | `gui/release_version.py` |
-| 构建指纹 | Git Commit SHA + `dirty` 状态 | 构建时写入 `manifest.json` |
+## Build & Verification Commands
 
-- **严格禁止**：
-  - 禁止通过 `release/VERSION.txt`、`gui/VERSION` 或组件硬编码常量再次维护发行号。
-  - 禁止从分支名、GitHub Latest 或历史 `3.x` / `12.x` 标签推断当前版本。
-  - 禁止编写新脚本绕过正式打包器 `tools/pack_release.py`。
-- **标签与远端授权**：
-  - 保持根文件名 `VERSION`、打包器 `tools/pack_release.py` 和标签格式 `v<VERSION>`；正式发行包必须来自干净且对应标签的提交。
-  - 历史标签、历史附件与历史 Release 原样保留，不得删除或覆盖。
-  - **未经维护者针对远端的明确授权，禁止推送（`git push`）、新建/修改 Release 或变更既有 Release 的 Latest / Pre-release 状态。**
+```bash
+# Clean build (must produce 0 errors, 0 warnings)
+make clean dll
 
----
+# Verify frontend JS syntax
+node --check panel/static/app.js
 
-## 2. 工作区与验证规范
+# Verify Python syntax
+python3 -m py_compile panel/server.py panel/schema.py panel/config_store.py panel/live_sync.py
+```
 
-- **改动前必检**：先运行 `git branch --show-current` 与 `git status --short`，尊重已有未提交修改和协作者代码，不覆盖他人工作。
-- **按范围验证**：
-  - 常规改动：`py -3 -m unittest discover -s tests -q`
-  - 涉及版本、配置、发布脚本或打包清单：`py -3 tools/pack_release.py --check`
-  - 正式归档验收：按 [docs/版本管理与发行.md](docs/版本管理与发行.md) 运行 `--verify` 与 `tools/run_pack_tests.py`
-- **诚实区分验证口径**：明确区分「编译 / 单元测试 / 离线模拟」与「《战地 1》完整客户端实机验证」。程序研究样本不含游戏地图，不得据此声称实机通过。
+## Rules
 
----
-
-## 3. 仓库结构与文档分工
-
-### 目录速览
-- `proxy/`：C + 汇编代理加载器源码、构建脚本与原生夹具测试（`proxy/tests/`）
-- `gui/`：零依赖本地 Web 配置台（后端、前端、预设、装备目录与脱敏日志）
-- `patches/`：113 条基础热补丁表、默认 INI、附加规则包（`extensions/`）与逆向笔记
-- `release/`：随发行包交付的一键安装、卸载、更新、启动脚本与纯文本说明
-- `tools/`：正式打包器（`pack_release.py`）、打包回归测试、日志分析与 Frosty 插件源码
-- `tests/`：Python 自动化测试套件
-
-### 仓库卫生
-- 仓库仅存放项目源码、规则配置与文档；**发行包（`.zip`）、二进制产物（`.dll`/`.exe`）、内存转储、个人日志和局部测试材料一律放在仓库外**。
-- 随包交付文件（尤其是 `release/` 与 `patches/`）严禁出现本机路径（如 `C:\Users\...`、`C:\msys64\...`、`SteamLibrary`）或个人邮箱。
-
-### 文档职责
-- [README.md](README.md)：面向用户，提供项目定位、安装/更新、使用说明、编译步骤与代理钩子技术概览；开发排查与验收流水不堆进 README。
-- [CONTRIBUTING.md](CONTRIBUTING.md)：面向贡献者与协作者，含提报规范、开发验证以及**标准 Release 说明格式**。
-- [docs/版本管理与发行.md](docs/版本管理与发行.md)：版本规则与 Windows 本地手动发行的唯一操作手册。
-- [docs/CHANGELOG.md](docs/CHANGELOG.md)：凡有用户可感知的改动，均须更新 `Unreleased` 小节。
-- [docs/GUI使用说明.md](docs/GUI使用说明.md) / [docs/实验功能说明.md](docs/实验功能说明.md)：配置台操作与实验功能专题文档。
-- [release/新手请先看.txt](release/新手请先看.txt) / [release/安装与回退说明.txt](release/安装与回退说明.txt)：随包交付的纯文本说明，**必须保持 UTF-8 BOM + CRLF**。
+1. Any Win32/NT API imported by `proxy/dinput8.dll` MUST exist in `/usr/share/steam/compatibilitytools.d/proton-cachyos-slr/files/lib/wine/x86_64-windows/`.
+2. Never commit binaries (`*.dll`, `*.exe`, `*.o`), logs (`*.log`), or runtime files (`bf1bot_panel.shm`).
+3. Keep `proxy/dinput8.dll` fingerprint strings (`=== linux compat attach ===` and `Alpha %s solo verified` / `alpha5 host roster=`) aligned with `panel/config_store.py:inspect_game_dir()`.
+4. Keep `detect_alpha_phase()` returning `ALPHA_BOOT` for MSK's short-lived bootstrap processes (both client and `-server` without `-Server.OutgoingFrequency`/`-Online.Backend`) so they never race or zero `bf1bot_panel.shm`.

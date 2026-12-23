@@ -118,11 +118,9 @@ def inspect_game_dir(game_dir: Path) -> dict:
     dinput_linux_compat = False
     if dinput_path.is_file():
         raw = dinput_path.read_bytes()
-        if b"=== linux compat attach ===" in raw and b"Alpha v0.5 solo verified" in raw:
+        if b"=== linux compat attach ===" in raw and (b"Alpha %s solo verified" in raw or b"alpha5 host roster=" in raw):
             dinput_kind = "linux_merged_proxy"
             dinput_linux_compat = True
-        elif b"dinput8 proxy attach" in raw:
-            dinput_kind = "windows_proxy_only"
         else:
             sha = hashlib.sha256(raw).hexdigest()
             dinput_kind = schema.KNOWN_DLLS.get(sha, "unknown_dll")
