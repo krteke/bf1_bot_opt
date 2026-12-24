@@ -227,16 +227,22 @@
     const dp = $("launchDataPath").value.trim().replace(/^"|"$/g, "");
     if (dp) extra.push(`-dataPath "${dp}"`);
     const extraStr = extra.length ? " " + extra.join(" ") : "";
-    const proton = $("launchProtonPath").value.trim() || "/usr/share/steam/compatibilitytools.d/proton-cachyos-slr";
+    const detectedProton = S.state?.launch?.proton_detected || "";
+    const protonInput = $("launchProtonPath");
+    protonInput.placeholder = detectedProton
+      ? `留空自动使用已检测到: ${detectedProton}`
+      : "留空交给 umu-run 默认 Proton（或填 Proton 目录）";
+    const proton = protonInput.value.trim() || detectedProton;
+    const protonPrefix = proton ? `PROTONPATH="${proton}" ` : "";
     const ov = 'WINEDLLOVERRIDES="dinput8=n,b;cabinet=n,b"';
     const exe = `${S.state.game_dir}/bf1_no_drm.exe`;
     const joinIp = $("launchServerIp").value.trim() || `127.0.0.1:${S.state.health?.server_port || 25200}`;
 
     const rows = [
       ["Steam 启动项", `${ov} %command%${extraStr}`],
-      ["umu 单人", `PROTONPATH="${proton}" ${ov} umu-run "${exe}"${extraStr}`],
-      ["umu 独立服", `PROTONPATH="${proton}" ${ov} umu-run "${exe}" -server${extraStr}`],
-      ["umu 加入服", `PROTONPATH="${proton}" ${ov} umu-run "${exe}" -Client.ServerIp ${joinIp}${extraStr}`],
+      ["umu 单人", `${protonPrefix}${ov} umu-run "${exe}"${extraStr}`],
+      ["umu 独立服", `${protonPrefix}${ov} umu-run "${exe}" -server${extraStr}`],
+      ["umu 加入服", `${protonPrefix}${ov} umu-run "${exe}" -Client.ServerIp ${joinIp}${extraStr}`],
     ];
     $("launchCmds").innerHTML = rows.map(([label, cmd], i) => `
       <div class="cmd-row">
@@ -629,9 +635,9 @@
 
     const c = t.combat || {};
     $("combatStatsGrid").innerHTML = Object.keys(c).length
-      ? [["玩家输出命中", c.outgoing], ["玩家承伤命中", c.incoming], ["人机互伤", c.bots], ["最近伤害缩放", c.last], ["最近血量变化", c.hp], ["瞄准调整次数", c.adjusted]]
+      ? [["玩家输出改写次数", c.outgoing], ["玩家承伤改写次数", c.incoming], ["人机互伤改写次数", c.bots], ["最近伤害缩放", c.last], ["最近血量变化", c.hp], ["瞄准调整次数", c.adjusted]]
           .map(([k, v]) => `<div class="kv-item"><div class="kv-k">${k}</div><div class="kv-v">${esc(v || "-")}</div></div>`).join("")
-      : `<div class="muted-note">暂无战斗统计</div>`;
+      : `<div class="muted-note">暂无伤害改写统计（100% 原版倍率下不计改写，如需统计原始命中请开启 observe_combat）</div>`;
 
     const si = t.sight || {};
     const cav = t.cavalry || {};
@@ -950,7 +956,7 @@
         applyLoadedState(res.state);
         const s = res.summary || {};
         const notes = [];
-        if (s.live) notes.push(`${s.live} 项已热同步（1秒内生效）`);
+        if (s.live) notes.push(`${s.live} 项已写入（游戏运行时将自动热加载）`);
         if (s.respawn) notes.push(`${s.respawn} 项将在下次复活/配装生效`);
         if (s.restart) notes.push(`${s.restart} 项需重启对局生效`);
         toast(`保存成功 (${res.written_files.join(", ")})` + (notes.length ? ` · ${notes.join("，")}` : ""));

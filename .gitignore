@@ -1,42 +1,15 @@
-# Binaries & build outputs
-*.dll
-*.exe
-*.bin
-*.pe
-*.idb
-*.i64
-*.pdb
-*.obj
-*.o
-*.d
-*.lib
-*.so
-*.dmp
-*.zip
-*.7z
-*.rar
-*.bak*
-*.shm
-proxy/build/
-build/
-out/
+# Zig build outputs & cache
+.zig-cache/
+zig-out/
 
-# Runtime logs & temp directories
+# Local artifacts & logs
 *.log
-bf1bot_logs/
-reports/
-
-# Python
-__pycache__/
-panel/__pycache__/
-*.pyc
-*.pyo
-.venv/
-venv/
+*.bak
+*.tmp
+*.shm
+.bf1_panel_backups/
 
 # Editor / OS
+.DS_Store
 .vscode/
 .idea/
-.DS_Store
-Thumbs.db
-desktop.ini

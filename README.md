@@ -1,103 +1,80 @@
 # BF1BOT Linux / Proton Edition
 
-面向 **Linux (Proton / `proton-cachyos-slr`)** 的《战地 1》（`bf1_no_drm.exe`, build `5161504`）+ **MSK Alpha `v0.5` / `v0.5.1`** 合并代理补丁与极简 Web 管理面板。
+**本仓库基于 [bf1_bot-Optimize](https://github.com/siilm/bf1_bot-Optimize)**，在此基础上进行了 Linux 适配与 Zig 重写。
 
-本仓库精简为两个核心产物：
-1. **单文件合并代理 DLL（`proxy/dinput8.dll`）**：集成 Linux/Proton 兼容层（XCA 解压桥接、CPU Set EAT 补齐、WinVerifyTrust 签名重定向、`-dataPath` 透传）与 MSK Alpha `v0.5` / `v0.5.1` 全部玩法增强（精英兵部署、武器/装备禁用、兵种权重、阵营历史武器、伤害倍率、烟雾遮挡、近战霰弹反应、骑兵防集火、换边/换座/巨兽控制、载具配额与刷新保护、人机随机代号、`bf1bot_panel.shm` 共享内存控制）。
-2. **独立极简管理面板（`panel/`）**：零第三方 Python 依赖的本地 Web 控制台，支持 1 秒热生效配置写入（保留 `config.txt` 原有注释与凭据）、武器/装备中文目录禁用、人机代号管理、独立服 `bf1bot_panel.shm` 实时直连控制、日志遥测、场景预设与自动备份回滚。
+面向 **Linux / Proton**（如 `proton-cachyos-slr`）的《战地 1》（Build `5161504` / `bf1_no_drm.exe`）+ **MSK Alpha `v0.5` / `v0.5.1`** 整合仓库，采用 **Zig 0.17+** 单一构建体系，只包含两个核心产物：
 
----
+1. **`zig-out/bin/dinput8.dll`** — 单个合并后的 Windows x86_64 代理 DLL：
+   - **Linux / Proton 兼容层**（[`proxy/src/linux/`](proxy/src/linux)）：纯 Zig MS-XCA 2.2.4 XPRESS-Huffman 解压 + `cabinet.dll` IAT/延迟导入修补、Win10 `CpuSet` 缺失 API Stub + `kernelbase`/`kernel32` 导出表扩展、`WinVerifyTrust` 重定向（`bf1_no_drm.exe -> bf1.exe`）、证书 OU 修补、启动 `Sleep` 拉伸、MSK 弹窗过滤，以及子进程 `-dataPath` 注入。
+   - **MSK `v0.5` / `v0.5.1` 玩法增强层**（[`proxy/src/gameplay/`](proxy/src/gameplay)）：玩家部署界面直选精英兵、人机精英兵配额与冷却、步兵兵种权重、阵营历史武器规则、武器/装备禁用清单、全局/定向伤害倍率、瞄准误差强化与烟雾遮挡视线、近战霰弹首枪延迟、反骑兵集火与跟枪滞后、F1–F8 换座 / F9 巨兽 / F10 换边 / 长按 E 让固定武器、载具分配与刷新保护，以及通过 `bf1bot_panel.shm` 暴露独立服实时控制通道。
+   - 底层指令解码与 RIP-relative 裸汇编跳板复用 [`proxy/minhook/`](proxy/minhook) 与 [`proxy/repair.S`](proxy/repair.S)，由 `build.zig` 直接编入。
+2. **`zig-out/bin/bf1-panel`** — 静态链接、零运行时依赖的单文件原生 Linux 管理面板（[`panel/src/`](panel/src)）：
+   - 通过 `@embedFile` 内嵌全部前端资源与装备/代号目录，无需 Python 或任何外部依赖。
+   - 与 `dinput8.dll` **共享同一份 [`shared/shm.zig`](shared/shm.zig)** 内存布局定义（编译期 `@offsetOf` / `@sizeOf` 断言锁死 ABI）。
+   - 支持保留注释与未知键的 `config.txt` 原子读写、备份与一键回滚、预设管理、`/proc` 进程扫描、`bf1bot_panel.shm` 实时独立服控制与日志遥测。
 
-## 环境与依赖
+## 构建（只需 Zig >= 0.17）
 
-- **编译 DLL**：`x86_64-w64-mingw32-gcc`（MinGW-w64 交叉编译器）与 `make`
-- **管理面板**：Python 3.10+（仅标准库）
-- **运行游戏**：
-  - Proton（已针对 `proton-cachyos-slr` 校验全部 PE 静态导入）
-  - 游戏目录内需包含原版文件：
-    - `bf1_no_drm.exe`（SHA-256: `9191665b7e8221e9ffd759a5474ab75f68d5e421c8ad3f7a03b574e92cee3373`）
-    - 原版 MSK Alpha `v0.5`（`55bba39c...`）或 `v0.5.1`（`bd896005...`），重命名为 `bf1bot.dll` 或 `dinput8_misaka.dll`
-    - 64 位原生 Windows `cabinet.dll`（MSK 解压导航包所需）
-    - `2042LSX.dll` 与 `navigation.bf1pack`
-
----
-
-## 快速构建与使用
-
-### 1. 编译 `proxy/dinput8.dll`
+无需安装 `mingw-gcc`、`make` 或 `python3`：
 
 ```bash
-make dll
+# 同时构建 dinput8.dll (x86_64-windows-gnu) 与 bf1-panel (原生静态 Linux ELF)
+zig build
+
+# 单独构建
+zig build dll
+zig build panel
+
+# 运行单元测试
+zig build test
 ```
 
-将生成的 `proxy/dinput8.dll` 复制到《战地 1》游戏目录（替换原有的 `dinput8.dll`，原版 MSK DLL 重命名为 `bf1bot.dll` 或 `dinput8_misaka.dll`）。
+产物位于：
+- `zig-out/bin/dinput8.dll`
+- `zig-out/bin/bf1-panel`
 
-### 2. 启动管理面板
+## 部署到游戏目录
+
+1. 将原版 MSK Alpha `v0.5` 或 `v0.5.1` 的 `dinput8.dll` 重命名为 `dinput8_misaka.dll`（或 `bf1bot.dll`）放在《战地 1》根目录。
+2. 将 `zig-out/bin/dinput8.dll` 复制到游戏根目录覆盖 `dinput8.dll`。
+3. 确保游戏根目录已有 `bf1_no_drm.exe`、64 位原生 Windows `cabinet.dll`、`2042LSX.dll` 与 `navigation.bf1pack`。
+4. 在 Steam / Lutris / `umu-run` 中配置 DLL 覆盖：
+   ```bash
+   WINEDLLOVERRIDES="dinput8=n,b;cabinet=n,b"
+   ```
+
+## 启动管理面板
 
 ```bash
-make panel
-# 或指定游戏目录 / 端口：
-python3 panel/server.py --game-dir "/path/to/Battlefield 1" --port 18765
+./zig-out/bin/bf1-panel
+# 可选参数：
+./zig-out/bin/bf1-panel --port 18765 --game-dir "/path/to/Battlefield 1" --no-browser
 ```
 
-默认监听 `http://127.0.0.1:18765`，面板顶部可自动扫描 Steam 库目录并检查补丁就绪状态。
+默认监听 `http://127.0.0.1:18765`。
 
-### 3. 启动游戏（Steam / Lutris / umu-run）
+## 仓库结构
 
-必须配置 DLL 覆写：`WINEDLLOVERRIDES="dinput8=n,b;cabinet=n,b"`。
-
-- **Steam 启动选项**：
-  ```text
-  WINEDLLOVERRIDES="dinput8=n,b;cabinet=n,b" %command%
-  ```
-- **umu-run 单人 / 独立服**：
-  ```bash
-  PROTONPATH="/usr/share/steam/compatibilitytools.d/proton-cachyos-slr" \
-    WINEDLLOVERRIDES="dinput8=n,b;cabinet=n,b" \
-    umu-run "/path/to/Battlefield 1/bf1_no_drm.exe"
-  ```
-  独立服模式附加 `-server`（或在 `config.txt` 中设置 `UseDedicatedServer=1`）；联机客户端附加 `-Client.ServerIp 127.0.0.1:25200`。
-
-### 游戏内快捷键
-
-- `F1`–`F8`：载具内优先换座（AI 自动让位）
-- `F9`：登乘 / 离开己方战争巨兽
-- `F10`：实时换边（满员时自动与人机对调）
-- 长按 `E`（开启 `FixedYield=1` 时）：请求友军人机让出固定武器
-
----
-
-## 目录结构
-
-```text
-Makefile
-VERSION
+```
+build.zig             统一构建脚本（dinput8.dll + bf1-panel + tests）
+build.zig.zon         Zig 包清单
+shared/shm.zig        DLL 与面板共享的 bf1bot_panel.shm ABI 定义
 proxy/
-  Makefile               # MinGW-w64 交叉编译规则
-  dinput8.def            # 6 个 DirectInput8 导出定义
-  proxy.c                # 主入口、SHA-256 校验、阶段判定、Hook 安装器与导出转发
-  repair.S               # 15 个 x86-64 汇编跳板 (14 a5_* + p1_call)
-  alpha5_mod.inc         # MSK v0.5 / v0.5.1 双版本 RVA 与锚点表
-  alpha5_host.inc        # 宿主机与 MSK 运行时 Hook 装配
-  alpha5_loadout.inc     # 配装、波次权限与部署拦截
-  alpha5_player.inc      # 玩家部署界面精英兵解锁
-  alpha5_server.inc      # 独立服 bf1bot_panel.shm 共享内存与快捷键线程
-  alpha5_sight.inc       # 烟雾遮挡、瞄准平滑与霰弹反应延迟
-  test5_*.inc            # 配装规则、花名册/换座/换边、伤害/载具/重生、骑兵逻辑
-  elite_kits.inc         # 精英兵元数据与蓝图匹配
-  loadout_rules.inc      # 武器/装备禁用、阵营限制与兵种权重
-  faction_families.inc   # 阵营武器家族表
-  combat_sight.inc       # 烟雾云几何碰撞检测
-  vehicle_claims.inc     # 载具分类与 AI 占用配额
-  linux/                 # Linux/Proton 兼容层 (XCA / CpuSet EAT / WVT / -dataPath)
-  minhook/               # 内嵌 MinHook 源码
+  dinput8.def         dinput8 导出序号定义 (@1..@6)
+  repair.S            RIP-local RX 汇编跳板
+  minhook/            x86_64 指令解码与 API Hook 引擎
+  src/
+    main.zig          DllMain 入口、SHA-256 校验、阶段检测、dinput8 转发
+    win32.zig         最小 Win32/NT/PE 声明（仅依赖 kernel32）
+    mod_layout.zig    MSK v0.5 / v0.5.1 RVA 与字节锚点表
+    mem.zig / log.zig / ini.zig
+    linux/            Proton 兼容层 (xca/cpuset/datapath/compat)
+    gameplay/         玩法增强模块 (host/loadout/rules/priority/sight/cavalry/elites/vehicles/server)
 panel/
-  server.py              # 本地 HTTP 管理服务
-  schema.py              # v0.5 / v0.5.1 配置项、中文目录、预设与校验
-  config_store.py        # 无损 config.txt / MapList.txt / bf1bot_names.txt 读写与备份
-  live_sync.py           # /proc 进程扫描、bf1bot_panel.shm mmap 通信与日志解析
-  data/                  # 武器装备中文目录与默认人机代号
-  static/                # 前端 SPA (index.html / app.js / styles.css)
+  assets.zig          @embedFile 静态资源模块
+  static/             前端 HTML/CSS/JS
+  data/               武器装备映射与默认人机代号
+  src/                原生 Linux HTTP 服务、配置存储与 SHM 实时同步
 ```
 
 ---

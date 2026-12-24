@@ -1,0 +1,16 @@
+.{
+    .name = .bf1_bot_linux,
+    .version = "0.8.0",
+    .fingerprint = 0xcddd4c1bb7c16597,
+    .minimum_zig_version = "0.17.0",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "VERSION",
+        "LICENSE",
+        "shared",
+        "proxy",
+        "panel",
+        "tools",
+    },
+}
