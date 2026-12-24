@@ -163,7 +163,12 @@ export type TuningRootObj =
   | 'GunSwayData'
   | 'BulletEntityData'
   | 'ExplosionEntityData'
-  | 'SoldierWeaponData';
+  | 'SoldierWeaponData'
+  | 'CustomWeaponData'
+  | 'SecondaryProjectileData'
+  | 'AltFiringFunctionData'
+  | 'AltProjectileData'
+  | 'WeaponModifier';
 export type TuningFieldOp = 'mul' | 'set';
 
 export interface TuningGlobal {
@@ -314,11 +319,87 @@ export interface TelemetryData {
   };
 }
 
+export interface LiveWeaponCaps {
+  has_expl: boolean;
+  has_overheat: boolean;
+  has_bolt: boolean;
+  has_alt: boolean;
+  has_secondary_proj: boolean;
+  has_impact_flame: boolean;
+  has_flare: boolean;
+  has_support_req: boolean;
+}
+
+export interface LiveWeaponOrig {
+  rof?: number;
+  mag?: number;
+  mags?: number;
+  reload?: number;
+  bolt_time?: number;
+  heat_per_bullet?: number;
+  heat_drop?: number;
+  speed?: number;
+  gravity?: number;
+  drag?: number;
+  pellets?: number;
+  ttl?: number;
+  max_count?: number;
+  blast_radius?: number;
+  blast_damage?: number;
+  blast_impulse?: number;
+  start_damage?: number;
+  end_damage?: number;
+  falloff_start?: number;
+  falloff_end?: number;
+  deploy_time?: number;
+  support_req?: boolean;
+  flame_radius?: number;
+  flame_ttl?: number;
+  flame_aoe_radius?: number;
+  flame_aoe_dur?: number;
+  flame_dot_dmg?: number;
+  flame_probe_interval?: number;
+  flare_range?: number;
+  detonate_range?: number;
+  alt_rof?: number;
+  alt_mag?: number;
+  alt_bolt?: number;
+  alt_speed?: number;
+  alt_gravity?: number;
+  alt_start_damage?: number;
+}
+
+export interface LiveWeaponInfo {
+  id: string;
+  family: string;
+  path: string;
+  custom_type: string;
+  proj_type: string;
+  alt_proj_type: string;
+  clone: boolean;
+  mods: number;
+  mod_groups: number;
+  shared_proj: number;
+  shared_expl: number;
+  caps: LiveWeaponCaps;
+  orig: LiveWeaponOrig;
+}
+
+export interface LiveWeaponsResponse {
+  available: boolean;
+  version?: number;
+  side?: string;
+  updated_ms?: number;
+  count: number;
+  weapons: LiveWeaponInfo[];
+}
+
 export interface LiveResponse {
   processes: RunningProcess[];
   panel: LivePanelData;
   telemetry: TelemetryData;
   config_mtime: number;
+  weapons_live_mtime?: number;
 }
 
 export interface DiffItem {

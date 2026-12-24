@@ -855,6 +855,19 @@ pub fn listLocalIpv4(arena: std.mem.Allocator, io: std.Io) []const []const u8 {
     return ips.items;
 }
 
+pub fn readLiveWeaponsJson(arena: std.mem.Allocator, io: std.Io, game_dir: []const u8) []const u8 {
+    const empty_resp = "{\"available\":false,\"count\":0,\"weapons\":[]}";
+    if (game_dir.len == 0) return empty_resp;
+    const p = std.fs.path.join(arena, &.{ game_dir, protocol.WEAPONS_LIVE_FILENAME }) catch return empty_resp;
+    const raw = readFileAllocSafe(arena, io, p, 512 * 1024) orelse return empty_resp;
+    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+    if (trimmed.len < 2 or trimmed[0] != '{' or trimmed[trimmed.len - 1] != '}') return empty_resp;
+    // Validate JSON well-formedness so a partial/corrupt file never breaks the frontend parser.
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, trimmed, .{}) catch return empty_resp;
+    if (parsed != .object) return empty_resp;
+    return trimmed;
+}
+
 pub fn readFileAllocSafe(arena: std.mem.Allocator, io: std.Io, abs_path: []const u8, max_bytes: usize) ?[]u8 {
     return std.Io.Dir.cwd().readFileAlloc(io, abs_path, arena, .limited(max_bytes)) catch null;
 }

@@ -7,11 +7,11 @@
 1. **`zig-out/bin/dinput8.dll`** — 单个合并后的 Windows x86_64 代理 DLL：
    - **Linux / Proton 兼容层**（[`proxy/src/linux/`](proxy/src/linux)）：纯 Zig MS-XCA 2.2.4 XPRESS-Huffman 解压 + `cabinet.dll` IAT/延迟导入修补、Win10 `CpuSet` 缺失 API Stub + `kernelbase`/`kernel32` 导出表扩展、`WinVerifyTrust` 重定向（`bf1_no_drm.exe -> bf1.exe`）、证书 OU 修补、启动 `Sleep` 拉伸、MSK 弹窗过滤，以及子进程 `-dataPath` 注入。
    - **MSK `v0.5` / `v0.5.1` 玩法增强层**（[`proxy/src/gameplay/`](proxy/src/gameplay)）：玩家部署界面直选精英兵、人机精英兵配额与冷却、步兵兵种权重、阵营历史武器规则、武器/装备禁用清单、全局/定向伤害倍率、瞄准误差强化与烟雾遮挡视线、近战霰弹首枪延迟、反骑兵集火与跟枪滞后、F1–F8 换座 / F9 巨兽 / F10 换边 / 长按 E 让固定武器、载具分配与刷新保护，以及通过 `bf1bot_panel.shm` 暴露独立服实时控制通道。
-   - **武器数值双端热改与 TypeInfo 反射层**（[`proxy/src/gameplay/tuning.zig`](proxy/src/gameplay/tuning.zig)、[`tuning_reflect.zig`](proxy/src/gameplay/tuning_reflect.zig)）：通过 `bf1bot_tuning.cfg` 实时调节全局与单武器倍率（伤害、爆炸、射速、弹匣、换弹、过热、后坐力、散布、初速/重力/阻力），支持按 Frostbite `TypeInfo` 反射修改特殊武器字段（如喷火器射程/燃烧半径、反坦克步枪脚架、霰弹弹丸数、信号弹范围等），并支持一键无损还原原版数值。
+   - **武器数值双端热改与 TypeInfo 反射层**（[`proxy/src/gameplay/tuning.zig`](proxy/src/gameplay/tuning.zig)、[`tuning_reflect.zig`](proxy/src/gameplay/tuning_reflect.zig)）：通过 `bf1bot_tuning.cfg` 实时调节全局与单武器倍率（伤害、爆炸、射速、弹匣、换弹、过热、后坐力、散布、初速/重力/阻力），支持按 Frostbite `TypeInfo` 反射修改特殊武器字段（喷火器射程/残火/灼烧、坦克猎手免架枪、霰弹弹丸数、信号枪侦察半径、炸药布设上限等）、自动遍历 `WeaponModifierData[]` 与 `CloneWeapon` 槽位以完整支持波顿 LMR / 刘将军 / M1903 实验等双模式武器，并定时原子导出 `bf1bot_weapons_live.json` 供面板展示真实原版数值与共享资产提示；支持一键无损还原原版。
    - 底层指令解码与 RIP-relative 裸汇编跳板复用 [`proxy/minhook/`](proxy/minhook) 与 [`proxy/repair.S`](proxy/repair.S)，由 `build.zig` 直接编入。
 
 2. **`zig-out/bin/bf1-panel`** — 零运行时依赖的单文件原生 Linux 管理面板（[`panel/src/`](panel/src) + [`panel/ui/`](panel/ui)）：
-   - 前端基于 **Svelte 5 + Tailwind CSS v4 + TypeScript + Vite**，战地 1 深色战术工业风，支持 `Ctrl+K` 全局命令搜索、`Ctrl+S` 跨文件统一保存栏、URL Hash / 标签页状态记忆，以及按武器原型自动切换专属参数的「武器数值工作台」。
+   - 前端基于 **Svelte 5 + Tailwind CSS v4 + TypeScript + Vite**，战地 1 深色战术工业风，支持 `Ctrl+K` 全局命令搜索、`Ctrl+S` 跨文件统一保存栏、URL Hash / 标签页状态记忆，以及按武器原型自动切换专属参数、实时显示「本局已加载」与 **`原版值 → 调后值`** 换算的「武器数值工作台」。
    - 前端构建产物与装备/代号目录在编译期通过 `@embedFile` 全部内嵌进单个可执行文件，运行时无需 Node.js、Python 或外部静态目录。
    - 与 `dinput8.dll` 共享 [`shared/shm.zig`](shared/shm.zig) 与 [`shared/protocol.zig`](shared/protocol.zig)（编译期 `@offsetOf` / `@sizeOf` 断言锁死跨端 ABI 与常量）。
    - 支持保留注释与未知键的 `config.txt` / `bf1bot_names.txt` / `bf1bot_tuning.cfg` 原子读写、自动备份与一键回滚、用户预设管理、`/proc` 进程扫描、`bf1bot_panel.shm` 独立服实时控制与日志遥测。
@@ -98,9 +98,8 @@ panel/
                       (main / schema / config_store / tuning_store / live_sync)
   ui/                 Svelte 5 + Tailwind CSS v4 + TypeScript 前端工程 (pnpm + Vite)
 docs/
-  BF1_5161504_OFFSETS.md         bf1_no_drm.exe (5161504) 逆向与 TypeInfo 偏移记录
-  RUNTIME_TUNING_DESIGN.md       武器数值双端热改架构设计
-  UI_AND_SPECIAL_WEAPONS_PLAN.md 前端重构与特殊武器深度调参规划
+  BF1_5161504_OFFSETS.md         bf1_no_drm.exe (5161504) 逆向与 Frostbite TypeInfo 参考手册
+  RUNTIME_TUNING_DESIGN.md       武器数值双端热改架构设计与 Phase 2/3 路线图
 ```
 
 ---

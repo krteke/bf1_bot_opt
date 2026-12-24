@@ -2,6 +2,7 @@ import type {
   BootstrapResponse,
   ConfigData,
   LiveResponse,
+  LiveWeaponsResponse,
   PanelStateResponse,
   PreviewResponse,
   SaveResponse,
@@ -26,6 +27,7 @@ export const api = {
   bootstrap: () => request<BootstrapResponse>('/api/bootstrap'),
   state: () => request<PanelStateResponse>('/api/state'),
   live: () => request<LiveResponse>('/api/live'),
+  liveWeapons: () => request<LiveWeaponsResponse>('/api/weapons/live'),
   logs: () => request<{ logs: Record<string, string> }>('/api/logs'),
   defaultNames: () => request<{ names: string[] }>('/api/names/default'),
 

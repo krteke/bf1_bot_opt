@@ -1,9 +1,11 @@
-//! Phase 1 Runtime Numerical Tuning Engine for `bf1_no_drm.exe` (build 5161504).
+//! Phase 1 + Phase B Runtime Numerical Tuning Engine for `bf1_no_drm.exe` (build 5161504).
 //!
 //! Features:
 //! - Per-weapon (variant or family) and global tuning hot-reloaded from `<game_dir>/bf1bot_tuning.cfg`
 //! - Human vs Bot isolated Damage (`a5Hit`) & Explosion radius/damage/impulse (`ServerExplosionEntity::detonate`)
 //! - Arbitrary Frostbite `fb::TypeInfo` field overrides with automatic original-value backup & instant lossless restore
+//! - Dual-mode / dual-magazine `WeaponModifierData[]` traversal, `SecondaryProjectileData`, `CustomWeaponType`, and `CloneWeapon` slot discovery
+//! - Throttled atomic live weapon introspection export (`<game_dir>/bf1bot_weapons_live.json`)
 //! - Dual-side sync for `UseDedicatedServer=0` (Solo) and `UseDedicatedServer=1` (local dual-launch via `bf1bot_panel.shm`)
 //! - Lock-free double-buffered RCU pointer hash + atomic bypass mask in hot combat hooks
 
@@ -23,6 +25,7 @@ const reflect = @import("tuning_reflect.zig");
 const Addr = mem.Addr;
 
 pub const MAX_REG: usize = 512;
+pub const MAX_ALT_MODS: usize = 16;
 const RULEMAP_CAP: usize = 2048;
 const RULEMAP_MASK: usize = RULEMAP_CAP - 1;
 
@@ -99,6 +102,9 @@ pub const WeaponReg = struct {
     path: FixedStr(192) = .{},
     leaf: FixedStr(64) = .{},
     family: FixedStr(64) = .{},
+    custom_type: FixedStr(48) = .{},
+    proj_type: FixedStr(48) = .{},
+    alt_proj_type: FixedStr(48) = .{},
     unlock_asset: Addr = 0,
     sw_data: Addr = 0,
     wfd: Addr = 0,
@@ -106,6 +112,19 @@ pub const WeaponReg = struct {
     sway: Addr = 0,
     proj: Addr = 0,
     expl: Addr = 0,
+    custom_weapon: Addr = 0,
+    secondary_proj: Addr = 0,
+    secondary_expl: Addr = 0,
+    alt_wfd: Addr = 0,
+    alt_ffd: Addr = 0,
+    alt_sway: Addr = 0,
+    alt_proj: Addr = 0,
+    alt_expl: Addr = 0,
+    alt_mods: [MAX_ALT_MODS]Addr = @splat(0),
+    alt_mod_count: u8 = 0,
+    modifier_groups: u8 = 0,
+    is_clone_slot: bool = false,
+    sub_scanned: bool = false,
 
     pub fn rootObj(self: *const WeaponReg, root: protocol.TuningRoot) Addr {
         return switch (root) {
@@ -115,7 +134,21 @@ pub const WeaponReg = struct {
             .bullet_entity_data => self.proj,
             .explosion_entity_data => self.expl,
             .soldier_weapon_data => self.sw_data,
+            .custom_weapon_data => self.custom_weapon,
+            .secondary_projectile_data => self.secondary_proj,
+            .alt_firing_function_data => self.alt_ffd,
+            .alt_projectile_data => if (self.alt_proj != 0) self.alt_proj else self.secondary_proj,
+            .weapon_modifier => 0,
         };
+    }
+
+    pub fn addAltMod(self: *WeaponReg, ptr: Addr) void {
+        if (ptr == 0 or self.alt_mod_count >= MAX_ALT_MODS) return;
+        for (self.alt_mods[0..self.alt_mod_count]) |existing| {
+            if (existing == ptr) return;
+        }
+        self.alt_mods[self.alt_mod_count] = ptr;
+        self.alt_mod_count += 1;
     }
 };
 
@@ -169,6 +202,11 @@ const ExplosionCtx = struct {
 
 var tuning_lock: w.SRWLOCK = .{};
 var tuning_path: [4096]w.WCHAR = @splat(0);
+var live_json_path: [4096]w.WCHAR = @splat(0);
+var live_json_tmp_path: [4096]w.WCHAR = @splat(0);
+var live_json_buf: [256 * 1024]u8 = undefined;
+var live_export_dirty: bool = false;
+var live_export_next_ms: u64 = 0;
 var tuning_mtime: w.FILETIME = .{};
 var tuning_next_poll: u64 = 0;
 var tuning_initialized: bool = false;
@@ -385,6 +423,8 @@ fn rebuildRuleMapLocked() void {
             if (reg.unlock_asset != 0) m.put(reg.unlock_asset, cm);
             if (reg.sw_data != 0) m.put(reg.sw_data, cm);
             if (reg.expl != 0) m.put(reg.expl, cm);
+            if (reg.alt_expl != 0) m.put(reg.alt_expl, cm);
+            if (reg.secondary_expl != 0) m.put(reg.secondary_expl, cm);
         }
     }
     @atomicStore(i32, &rule_map_idx, @intCast(next_idx), .release);
@@ -446,93 +486,160 @@ const SPREAD_PATHS = [_][]const u8{
     "Prone.Zoom.BaseValue.IncreasePerShot",
 };
 
+fn applyFfdEbx(ffd: Addr, ebx: protocol.EbxMults) u32 {
+    if (ffd == 0) return 0;
+    var applied: u32 = 0;
+    if (!protocol.nearOne(ebx.rof)) {
+        if (reflect.patchPath(ffd, "FireLogic.RateOfFire", true, ebx.rof)) applied += 1;
+        if (reflect.patchPath(ffd, "FireLogic.RateOfFireForBurst", true, ebx.rof)) applied += 1;
+        if (reflect.patchPath(ffd, "FireLogic.BurstsPerMinute", true, ebx.rof)) applied += 1;
+        if (reflect.patchPath(ffd, "FireLogic.BoltAction.BoltActionTime", true, 1.0 / @as(f64, ebx.rof))) applied += 1;
+    }
+    if (!protocol.nearOne(ebx.mag)) {
+        if (reflect.patchPath(ffd, "Ammo.MagazineCapacity", true, ebx.mag)) applied += 1;
+        if (reflect.patchPath(ffd, "Ammo.NumberOfMagazines", true, ebx.mag)) applied += 1;
+    }
+    if (!protocol.nearOne(ebx.reload)) {
+        // BF1 stores reload durations in FireLogic.ReloadInfoArray (ffd+0x1C0+0x90 = ffd+0x250), stride 0x30.
+        const rarr = mem.spotPtr(ffd + 0x250);
+        if (mem.spotPrefixedCount(rarr, 1, 16)) |rcnt| {
+            for (0..rcnt) |i| {
+                const elem = rarr + i * 0x30;
+                applied += reflect.patchFloatAddr(elem + 0x18, ebx.reload); // ReloadTime
+                applied += reflect.patchFloatAddr(elem + 0x1C, ebx.reload); // ReloadTimeBulletsLeft
+                applied += reflect.patchFloatAddr(elem + 0x20, ebx.reload); // PostReloadDelay
+            }
+        }
+    }
+    if (!protocol.nearOne(ebx.overheat)) {
+        if (reflect.patchPath(ffd, "OverHeat.HeatPerBullet", true, ebx.overheat)) applied += 1;
+        if (reflect.patchPath(ffd, "OverHeat.OverHeatPenaltyTime", true, ebx.overheat)) applied += 1;
+    }
+    if (!protocol.nearOne(ebx.speed)) {
+        // ShotConfigData.InitialSpeed is Vec3 at ffd+0x80+0x20 = ffd+0xA0 (x, y, z).
+        applied += reflect.patchFloatAddr(ffd + 0xA0, ebx.speed);
+        applied += reflect.patchFloatAddr(ffd + 0xA4, ebx.speed);
+        applied += reflect.patchFloatAddr(ffd + 0xA8, ebx.speed);
+    }
+    return applied;
+}
+
+fn applySwayEbx(sway: Addr, ebx: protocol.EbxMults) u32 {
+    if (sway == 0) return 0;
+    var applied: u32 = 0;
+    if (!protocol.nearOne(ebx.recoil)) {
+        for (RECOIL_PATHS) |p| {
+            if (reflect.patchPath(sway, p, true, ebx.recoil)) applied += 1;
+        }
+        // Also scale GunSwayData.Recoil array (+0x18, GunSwayRecoilData stride 0x18) when present.
+        const rec_arr = mem.spotPtr(sway + 0x18);
+        if (mem.spotPrefixedCount(rec_arr, 1, 32)) |rcnt| {
+            for (0..rcnt) |i| {
+                const e = rec_arr + i * 0x18;
+                applied += reflect.patchFloatAddr(e + 0x00, ebx.recoil);
+                applied += reflect.patchFloatAddr(e + 0x04, ebx.recoil);
+                applied += reflect.patchFloatAddr(e + 0x08, ebx.recoil);
+                applied += reflect.patchFloatAddr(e + 0x0C, ebx.recoil);
+                applied += reflect.patchFloatAddr(e + 0x10, ebx.recoil);
+            }
+        }
+    }
+    if (!protocol.nearOne(ebx.spread)) {
+        for (SPREAD_PATHS) |p| {
+            if (reflect.patchPath(sway, p, true, ebx.spread)) applied += 1;
+        }
+        // Also scale GunSwayData.Dispersion array (+0x10, GunSwayDispersionData stride 0x18) when present.
+        const disp_arr = mem.spotPtr(sway + 0x10);
+        if (mem.spotPrefixedCount(disp_arr, 1, 64)) |dcnt| {
+            for (0..dcnt) |i| {
+                const e = disp_arr + i * 0x18;
+                applied += reflect.patchFloatAddr(e + 0x00, ebx.spread);
+                applied += reflect.patchFloatAddr(e + 0x04, ebx.spread);
+                applied += reflect.patchFloatAddr(e + 0x08, ebx.spread);
+            }
+        }
+    }
+    return applied;
+}
+
+fn applyProjEbx(proj: Addr, ebx: protocol.EbxMults) u32 {
+    if (proj == 0) return 0;
+    var applied: u32 = 0;
+    if (!protocol.nearOne(ebx.grav) and reflect.patchPath(proj, "Gravity", true, ebx.grav)) applied += 1;
+    if (!protocol.nearOne(ebx.drag) and reflect.patchPath(proj, "Drag", true, ebx.drag)) applied += 1;
+    return applied;
+}
+
+fn applyModifierEbx(mod_ptr: Addr, ebx: protocol.EbxMults) u32 {
+    if (mod_ptr == 0) return 0;
+    var applied: u32 = 0;
+    if (!protocol.nearOne(ebx.rof)) {
+        if (reflect.patchPath(mod_ptr, "RateOfFire", true, ebx.rof)) applied += 1;
+        if (reflect.patchPath(mod_ptr, "RateOfFireForBurst", true, ebx.rof)) applied += 1;
+        if (reflect.patchPath(mod_ptr, "AltBoltActionTime", true, 1.0 / @as(f64, ebx.rof))) applied += 1;
+    }
+    if (!protocol.nearOne(ebx.mag)) {
+        if (reflect.patchPath(mod_ptr, "MagazineCapacity", true, ebx.mag)) applied += 1;
+        if (reflect.patchPath(mod_ptr, "NumberOfMagazines", true, ebx.mag)) applied += 1;
+    }
+    if (!protocol.nearOne(ebx.reload)) {
+        if (reflect.patchPath(mod_ptr, "AltReloadInfo.ReloadTime", true, ebx.reload)) applied += 1;
+        if (reflect.patchPath(mod_ptr, "AltReloadInfo.ReloadTimeBulletsLeft", true, ebx.reload)) applied += 1;
+        if (reflect.patchPath(mod_ptr, "AltReloadInfo.PostReloadDelay", true, ebx.reload)) applied += 1;
+    }
+    if (!protocol.nearOne(ebx.spread)) {
+        if (reflect.patchPath(mod_ptr, "HorizontalModifier", true, ebx.spread)) applied += 1;
+        if (reflect.patchPath(mod_ptr, "VerticalModifier", true, ebx.spread)) applied += 1;
+    }
+    if (!protocol.nearOne(ebx.speed)) {
+        if (reflect.patchPath(mod_ptr, "InitialSpeed.x", true, ebx.speed)) applied += 1;
+        if (reflect.patchPath(mod_ptr, "InitialSpeed.y", true, ebx.speed)) applied += 1;
+        if (reflect.patchPath(mod_ptr, "InitialSpeed.z", true, ebx.speed)) applied += 1;
+    }
+    return applied;
+}
+
 fn applyWeaponEbxLocked(cfg: *const TuningConfig, reg: *const WeaponReg) u32 {
     if (!cfg.enabled) return 0;
     var applied: u32 = 0;
     const ebx = computeWeaponEbx(cfg, reg);
 
-    if (reg.ffd != 0) {
-        if (!protocol.nearOne(ebx.rof)) {
-            if (reflect.patchPath(reg.ffd, "FireLogic.RateOfFire", true, ebx.rof)) applied += 1;
-            if (reflect.patchPath(reg.ffd, "FireLogic.RateOfFireForBurst", true, ebx.rof)) applied += 1;
-            if (reflect.patchPath(reg.ffd, "FireLogic.BurstsPerMinute", true, ebx.rof)) applied += 1;
-            if (reflect.patchPath(reg.ffd, "FireLogic.BoltAction.BoltActionTime", true, 1.0 / @as(f64, ebx.rof))) applied += 1;
+    if (ebx.anyActive()) {
+        applied += applyFfdEbx(reg.ffd, ebx);
+        if (reg.alt_ffd != 0 and reg.alt_ffd != reg.ffd) {
+            applied += applyFfdEbx(reg.alt_ffd, ebx);
         }
-        if (!protocol.nearOne(ebx.mag)) {
-            if (reflect.patchPath(reg.ffd, "Ammo.MagazineCapacity", true, ebx.mag)) applied += 1;
-            if (reflect.patchPath(reg.ffd, "Ammo.NumberOfMagazines", true, ebx.mag)) applied += 1;
+        applied += applySwayEbx(reg.sway, ebx);
+        if (reg.alt_sway != 0 and reg.alt_sway != reg.sway) {
+            applied += applySwayEbx(reg.alt_sway, ebx);
         }
-        if (!protocol.nearOne(ebx.reload)) {
-            // BF1 stores reload durations in FireLogic.ReloadInfoArray (ffd+0x1C0+0x90 = ffd+0x250), stride 0x30.
-            const rarr = mem.spotPtr(reg.ffd + 0x250);
-            if (mem.spotPrefixedCount(rarr, 1, 16)) |rcnt| {
-                for (0..rcnt) |i| {
-                    const elem = rarr + i * 0x30;
-                    applied += reflect.patchFloatAddr(elem + 0x18, ebx.reload); // ReloadTime
-                    applied += reflect.patchFloatAddr(elem + 0x1C, ebx.reload); // ReloadTimeBulletsLeft
-                    applied += reflect.patchFloatAddr(elem + 0x20, ebx.reload); // PostReloadDelay
-                }
-            }
+        applied += applyProjEbx(reg.proj, ebx);
+        if (reg.alt_proj != 0 and reg.alt_proj != reg.proj) {
+            applied += applyProjEbx(reg.alt_proj, ebx);
         }
-        if (!protocol.nearOne(ebx.overheat)) {
-            if (reflect.patchPath(reg.ffd, "OverHeat.HeatPerBullet", true, ebx.overheat)) applied += 1;
-            if (reflect.patchPath(reg.ffd, "OverHeat.OverHeatPenaltyTime", true, ebx.overheat)) applied += 1;
+        if (reg.secondary_proj != 0 and reg.secondary_proj != reg.proj and reg.secondary_proj != reg.alt_proj) {
+            applied += applyProjEbx(reg.secondary_proj, ebx);
         }
-        if (!protocol.nearOne(ebx.speed)) {
-            // ShotConfigData.InitialSpeed is Vec3 at ffd+0x80+0x20 = ffd+0xA0 (x, y, z).
-            applied += reflect.patchFloatAddr(reg.ffd + 0xA0, ebx.speed);
-            applied += reflect.patchFloatAddr(reg.ffd + 0xA4, ebx.speed);
-            applied += reflect.patchFloatAddr(reg.ffd + 0xA8, ebx.speed);
+        for (reg.alt_mods[0..reg.alt_mod_count]) |mod_ptr| {
+            applied += applyModifierEbx(mod_ptr, ebx);
         }
-    }
-
-    if (reg.sway != 0) {
-        if (!protocol.nearOne(ebx.recoil)) {
-            for (RECOIL_PATHS) |p| {
-                if (reflect.patchPath(reg.sway, p, true, ebx.recoil)) applied += 1;
-            }
-            // Also scale GunSwayData.Recoil array (+0x18, GunSwayRecoilData stride 0x18) when present.
-            const rec_arr = mem.spotPtr(reg.sway + 0x18);
-            if (mem.spotPrefixedCount(rec_arr, 1, 32)) |rcnt| {
-                for (0..rcnt) |i| {
-                    const e = rec_arr + i * 0x18;
-                    applied += reflect.patchFloatAddr(e + 0x00, ebx.recoil);
-                    applied += reflect.patchFloatAddr(e + 0x04, ebx.recoil);
-                    applied += reflect.patchFloatAddr(e + 0x08, ebx.recoil);
-                    applied += reflect.patchFloatAddr(e + 0x0C, ebx.recoil);
-                    applied += reflect.patchFloatAddr(e + 0x10, ebx.recoil);
-                }
-            }
-        }
-        if (!protocol.nearOne(ebx.spread)) {
-            for (SPREAD_PATHS) |p| {
-                if (reflect.patchPath(reg.sway, p, true, ebx.spread)) applied += 1;
-            }
-            // Also scale GunSwayData.Dispersion array (+0x10, GunSwayDispersionData stride 0x18) when present.
-            const disp_arr = mem.spotPtr(reg.sway + 0x10);
-            if (mem.spotPrefixedCount(disp_arr, 1, 64)) |dcnt| {
-                for (0..dcnt) |i| {
-                    const e = disp_arr + i * 0x18;
-                    applied += reflect.patchFloatAddr(e + 0x00, ebx.spread);
-                    applied += reflect.patchFloatAddr(e + 0x04, ebx.spread);
-                    applied += reflect.patchFloatAddr(e + 0x08, ebx.spread);
-                }
-            }
-        }
-    }
-
-    if (reg.proj != 0) {
-        if (!protocol.nearOne(ebx.grav) and reflect.patchPath(reg.proj, "Gravity", true, ebx.grav)) applied += 1;
-        if (!protocol.nearOne(ebx.drag) and reflect.patchPath(reg.proj, "Drag", true, ebx.drag)) applied += 1;
     }
 
     // Arbitrary Frostbite TypeInfo field rules: wildcard first, then family, then exact variant.
     for ([3]u8{ 1, 2, 3 }) |rank| {
         for (cfg.fields[0..cfg.field_count]) |*fr| {
             if (weaponMatchRank(reg.leaf.slice(), reg.family.slice(), fr.target.slice()) != rank) continue;
-            const root = reg.rootObj(fr.root_obj);
-            if (root != 0 and reflect.patchPath(root, fr.path.slice(), fr.op == .mul, fr.value)) {
-                applied += 1;
+            if (fr.root_obj == .weapon_modifier) {
+                for (reg.alt_mods[0..reg.alt_mod_count]) |mod_ptr| {
+                    if (reflect.patchPath(mod_ptr, fr.path.slice(), fr.op == .mul, fr.value)) {
+                        applied += 1;
+                    }
+                }
+            } else {
+                const root = reg.rootObj(fr.root_obj);
+                if (root != 0 and reflect.patchPath(root, fr.path.slice(), fr.op == .mul, fr.value)) {
+                    applied += 1;
+                }
             }
         }
     }
@@ -619,7 +726,385 @@ pub fn init(host: Addr) void {
     if (!ini.replaceBasenameW(&state.g_selfpath, w.L(protocol.TUNING_FILENAME), &tuning_path)) {
         tuning_path[0] = 0;
     }
+    if (!ini.replaceBasenameW(&state.g_selfpath, w.L(protocol.WEAPONS_LIVE_FILENAME), &live_json_path)) {
+        live_json_path[0] = 0;
+    }
+    if (!ini.replaceBasenameW(&state.g_selfpath, w.L(protocol.WEAPONS_LIVE_FILENAME ++ ".tmp"), &live_json_tmp_path)) {
+        live_json_tmp_path[0] = 0;
+    }
     tuning_initialized = true;
+}
+
+// ---- Live Weapon Introspection JSON Export (`bf1bot_weapons_live.json`) ----
+
+const JsonBuf = struct {
+    buf: []u8,
+    pos: usize = 0,
+    overflow: bool = false,
+
+    fn raw(self: *JsonBuf, s: []const u8) void {
+        if (self.overflow or self.pos + s.len > self.buf.len) {
+            self.overflow = true;
+            return;
+        }
+        @memcpy(self.buf[self.pos .. self.pos + s.len], s);
+        self.pos += s.len;
+    }
+
+    fn byte(self: *JsonBuf, c: u8) void {
+        if (self.overflow or self.pos + 1 > self.buf.len) {
+            self.overflow = true;
+            return;
+        }
+        self.buf[self.pos] = c;
+        self.pos += 1;
+    }
+
+    fn str(self: *JsonBuf, s: []const u8) void {
+        self.byte('"');
+        for (s) |c| {
+            switch (c) {
+                '"' => self.raw("\\\""),
+                '\\' => self.raw("\\\\"),
+                '\n' => self.raw("\\n"),
+                '\r' => self.raw("\\r"),
+                '\t' => self.raw("\\t"),
+                else => if (c >= 0x20 and c < 0x7F) self.byte(c) else self.byte('?'),
+            }
+        }
+        self.byte('"');
+    }
+
+    fn uint(self: *JsonBuf, v: u64) void {
+        var tmp: [32]u8 = undefined;
+        const s = std.fmt.bufPrint(&tmp, "{d}", .{v}) catch return;
+        self.raw(s);
+    }
+
+    fn boolean(self: *JsonBuf, v: bool) void {
+        self.raw(if (v) "true" else "false");
+    }
+
+    fn floatVal(self: *JsonBuf, v_in: f32) void {
+        if (!std.math.isFinite(v_in)) {
+            self.raw("0");
+            return;
+        }
+        const v: f32 = if (v_in == 0.0) 0.0 else v_in;
+        var tmp: [48]u8 = undefined;
+        const raw_s = std.fmt.bufPrint(&tmp, "{d:.4}", .{v}) catch return;
+        var end = raw_s.len;
+        if (std.mem.findScalar(u8, raw_s, '.') != null) {
+            while (end > 0 and raw_s[end - 1] == '0') end -= 1;
+            if (end > 0 and raw_s[end - 1] == '.') end -= 1;
+        }
+        const slice = if (end == 0 or std.mem.eql(u8, raw_s[0..end], "-0")) "0" else raw_s[0..end];
+        self.raw(slice);
+    }
+
+    fn optFloatField(self: *JsonBuf, first: *bool, key: []const u8, val: ?f32) void {
+        const v = val orelse return;
+        if (!std.math.isFinite(v)) return;
+        if (!first.*) self.byte(',');
+        first.* = false;
+        self.str(key);
+        self.byte(':');
+        self.floatVal(v);
+    }
+
+    fn optBoolField(self: *JsonBuf, first: *bool, key: []const u8, val: ?bool) void {
+        const v = val orelse return;
+        if (!first.*) self.byte(',');
+        first.* = false;
+        self.str(key);
+        self.byte(':');
+        self.boolean(v);
+    }
+};
+
+fn readOrigSpeedMag(ffd: Addr) ?f32 {
+    if (ffd == 0) return null;
+    const x = reflect.readOrigFloatAddr(ffd + 0xA0) orelse 0.0;
+    const y = reflect.readOrigFloatAddr(ffd + 0xA4) orelse 0.0;
+    const z = reflect.readOrigFloatAddr(ffd + 0xA8) orelse 0.0;
+    const mag = @sqrt(x * x + y * y + z * z);
+    return if (std.math.isFinite(mag) and mag > 0.001) mag else null;
+}
+
+fn readOrigReload(ffd: Addr) ?f32 {
+    if (ffd == 0) return null;
+    const rarr = mem.spotPtr(ffd + 0x250);
+    const rcnt = mem.spotPrefixedCount(rarr, 1, 16) orelse return null;
+    if (rcnt == 0) return null;
+    const v = reflect.readOrigFloatAddr(rarr + 0x18) orelse return null;
+    return if (v > 0.0) v else null;
+}
+
+fn readOrigAltModF32(reg: *const WeaponReg, path: []const u8) ?f32 {
+    for (reg.alt_mods[0..reg.alt_mod_count]) |mod_ptr| {
+        if (reflect.readOrigF32Path(mod_ptr, path)) |v| return v;
+    }
+    return null;
+}
+
+pub fn formatLiveWeaponsJson(
+    buf: []u8,
+    side: []const u8,
+    now_ms: u64,
+    regs: []const WeaponReg,
+    comptime read_live_orig: bool,
+) []const u8 {
+    var j = JsonBuf{ .buf = buf };
+    j.raw("{\"available\":true,\"version\":1,\"side\":");
+    j.str(side);
+    j.raw(",\"updated_ms\":");
+    j.uint(now_ms);
+    j.raw(",\"count\":");
+    j.uint(regs.len);
+    j.raw(",\"weapons\":[");
+
+    for (regs, 0..) |*reg, idx| {
+        if (j.pos + 1024 > j.buf.len) break;
+        if (idx != 0) j.byte(',');
+
+        // Count how many registered weapons share the same projectile or explosion DataContainer.
+        var shared_proj: u32 = 0;
+        var shared_expl: u32 = 0;
+        if (reg.proj != 0) {
+            for (regs) |*other| {
+                if (other.proj == reg.proj) shared_proj += 1;
+            }
+        }
+        if (reg.expl != 0) {
+            for (regs) |*other| {
+                if (other.expl == reg.expl) shared_expl += 1;
+            }
+        }
+
+        const has_alt = reg.alt_ffd != 0 or reg.alt_proj != 0 or reg.alt_mod_count > 0;
+        const alt_proj_ptr = if (reg.alt_proj != 0) reg.alt_proj else reg.secondary_proj;
+
+        var orig_rof: ?f32 = null;
+        var orig_mag: ?f32 = null;
+        var orig_mags: ?f32 = null;
+        var orig_reload: ?f32 = null;
+        var orig_bolt: ?f32 = null;
+        var orig_heat: ?f32 = null;
+        var orig_heat_drop: ?f32 = null;
+        var orig_speed: ?f32 = null;
+        var orig_grav: ?f32 = null;
+        var orig_drag: ?f32 = null;
+        var orig_pellets: ?f32 = null;
+        var orig_ttl: ?f32 = null;
+        var orig_max_count: ?f32 = null;
+        var orig_br: ?f32 = null;
+        var orig_bd: ?f32 = null;
+        var orig_bi: ?f32 = null;
+        var orig_start_dmg: ?f32 = null;
+        var orig_end_dmg: ?f32 = null;
+        var orig_falloff_s: ?f32 = null;
+        var orig_falloff_e: ?f32 = null;
+        var orig_deploy: ?f32 = null;
+        var orig_support_req: ?bool = null;
+        var orig_flame_r: ?f32 = null;
+        var orig_flame_ttl: ?f32 = null;
+        var orig_flame_aoe_r: ?f32 = null;
+        var orig_flame_aoe_d: ?f32 = null;
+        var orig_flame_dot: ?f32 = null;
+        var orig_flame_probe: ?f32 = null;
+        var orig_flare_range: ?f32 = null;
+        var orig_det_range: ?f32 = null;
+        var orig_alt_rof: ?f32 = null;
+        var orig_alt_mag: ?f32 = null;
+        var orig_alt_bolt: ?f32 = null;
+        var orig_alt_speed: ?f32 = null;
+        var orig_alt_grav: ?f32 = null;
+        var orig_alt_dmg: ?f32 = null;
+
+        if (read_live_orig) {
+            if (reg.wfd != 0) {
+                orig_deploy = reflect.readOrigF32Path(reg.wfd, "DeployTime");
+            }
+            if (reg.sw_data != 0) {
+                orig_support_req = reflect.readOrigBoolPath(reg.sw_data, "SupportIsRequiredForShooting");
+            }
+            if (reg.ffd != 0) {
+                orig_rof = reflect.readOrigF32Path(reg.ffd, "FireLogic.RateOfFire");
+                orig_mag = reflect.readOrigF32Path(reg.ffd, "Ammo.MagazineCapacity");
+                orig_mags = reflect.readOrigF32Path(reg.ffd, "Ammo.NumberOfMagazines");
+                orig_reload = readOrigReload(reg.ffd);
+                orig_bolt = reflect.readOrigF32Path(reg.ffd, "FireLogic.BoltAction.BoltActionTime");
+                orig_heat = reflect.readOrigF32Path(reg.ffd, "OverHeat.HeatPerBullet");
+                orig_heat_drop = reflect.readOrigF32Path(reg.ffd, "OverHeat.HeatDropPerSecond");
+                orig_speed = readOrigSpeedMag(reg.ffd);
+                orig_pellets = reflect.readOrigF32Path(reg.ffd, "Shot.NumberOfBulletsPerShell");
+            }
+            if (reg.proj != 0) {
+                orig_grav = reflect.readOrigF32Path(reg.proj, "Gravity");
+                orig_drag = reflect.readOrigF32Path(reg.proj, "Drag");
+                orig_ttl = reflect.readOrigF32Path(reg.proj, "TimeToLive");
+                orig_max_count = reflect.readOrigF32Path(reg.proj, "MaxCount");
+                orig_start_dmg = reflect.readOrigF32Path(reg.proj, "StartDamage");
+                orig_end_dmg = reflect.readOrigF32Path(reg.proj, "EndDamage");
+                orig_falloff_s = reflect.readOrigF32Path(reg.proj, "DamageFalloffStartDistance");
+                orig_falloff_e = reflect.readOrigF32Path(reg.proj, "DamageFalloffEndDistance");
+                orig_flame_r = reflect.readOrigF32Path(reg.proj, "ImpactFlame.ExclusiveRadius");
+                orig_flame_ttl = reflect.readOrigF32Path(reg.proj, "ImpactFlame.TimeToLive");
+                orig_flame_aoe_r = reflect.readOrigF32Path(reg.proj, "ImpactFlame.DamageOverTime.AoERadius");
+                orig_flame_aoe_d = reflect.readOrigF32Path(reg.proj, "ImpactFlame.DamageOverTime.AoEDuration");
+                orig_flame_dot = reflect.readOrigF32Path(reg.proj, "ImpactFlame.DamageOverTime.DamageOverTime.DoTTickDamage");
+                orig_flare_range = reflect.readOrigF32Path(reg.proj, "FlareRange");
+            }
+            if (reg.expl != 0) {
+                orig_br = reflect.readOrigF32Path(reg.expl, "BlastRadius");
+                orig_bd = reflect.readOrigF32Path(reg.expl, "BlastDamage");
+                orig_bi = reflect.readOrigF32Path(reg.expl, "BlastImpulse");
+            }
+            if (reg.custom_weapon != 0) {
+                orig_flame_probe = reflect.readOrigF32Path(reg.custom_weapon, "FlameProbeInterval");
+                orig_det_range = reflect.readOrigF32Path(reg.custom_weapon, "Range");
+            }
+            if (reg.alt_ffd != 0) {
+                orig_alt_rof = reflect.readOrigF32Path(reg.alt_ffd, "FireLogic.RateOfFire");
+                orig_alt_mag = reflect.readOrigF32Path(reg.alt_ffd, "Ammo.MagazineCapacity");
+                orig_alt_bolt = reflect.readOrigF32Path(reg.alt_ffd, "FireLogic.BoltAction.BoltActionTime");
+                orig_alt_speed = readOrigSpeedMag(reg.alt_ffd);
+            }
+            if (orig_alt_rof == null) orig_alt_rof = readOrigAltModF32(reg, "RateOfFire");
+            if (orig_alt_mag == null) orig_alt_mag = readOrigAltModF32(reg, "MagazineCapacity");
+            if (orig_alt_bolt == null) orig_alt_bolt = readOrigAltModF32(reg, "AltBoltActionTime");
+            if (alt_proj_ptr != 0) {
+                orig_alt_grav = reflect.readOrigF32Path(alt_proj_ptr, "Gravity");
+                orig_alt_dmg = reflect.readOrigF32Path(alt_proj_ptr, "StartDamage");
+            }
+        }
+
+        const has_overheat = (orig_heat != null and orig_heat.? > 0.0) or
+            std.ascii.findIgnoreCase(reg.proj_type.slice(), "Flame") != null;
+        const has_bolt = orig_bolt != null and orig_bolt.? > 0.01;
+        const has_impact_flame = orig_flame_r != null or
+            std.ascii.findIgnoreCase(reg.proj_type.slice(), "Flame") != null;
+        const has_flare = orig_flare_range != null or
+            std.ascii.findIgnoreCase(reg.proj_type.slice(), "Flare") != null;
+
+        j.raw("{\"id\":");
+        j.str(reg.leaf.slice());
+        j.raw(",\"family\":");
+        j.str(reg.family.slice());
+        j.raw(",\"path\":");
+        j.str(reg.path.slice());
+        j.raw(",\"custom_type\":");
+        j.str(reg.custom_type.slice());
+        j.raw(",\"proj_type\":");
+        j.str(reg.proj_type.slice());
+        j.raw(",\"alt_proj_type\":");
+        j.str(reg.alt_proj_type.slice());
+        j.raw(",\"clone\":");
+        j.boolean(reg.is_clone_slot);
+        j.raw(",\"mods\":");
+        j.uint(reg.alt_mod_count);
+        j.raw(",\"mod_groups\":");
+        j.uint(reg.modifier_groups);
+        j.raw(",\"shared_proj\":");
+        j.uint(shared_proj);
+        j.raw(",\"shared_expl\":");
+        j.uint(shared_expl);
+        j.raw(",\"caps\":{\"has_expl\":");
+        j.boolean(reg.expl != 0 or reg.alt_expl != 0 or reg.secondary_expl != 0);
+        j.raw(",\"has_overheat\":");
+        j.boolean(has_overheat);
+        j.raw(",\"has_bolt\":");
+        j.boolean(has_bolt);
+        j.raw(",\"has_alt\":");
+        j.boolean(has_alt);
+        j.raw(",\"has_secondary_proj\":");
+        j.boolean(reg.secondary_proj != 0);
+        j.raw(",\"has_impact_flame\":");
+        j.boolean(has_impact_flame);
+        j.raw(",\"has_flare\":");
+        j.boolean(has_flare);
+        j.raw(",\"has_support_req\":");
+        j.boolean(orig_support_req orelse false);
+        j.raw("},\"orig\":{");
+
+        var first_orig = true;
+        j.optFloatField(&first_orig, "rof", orig_rof);
+        j.optFloatField(&first_orig, "mag", orig_mag);
+        j.optFloatField(&first_orig, "mags", orig_mags);
+        j.optFloatField(&first_orig, "reload", orig_reload);
+        j.optFloatField(&first_orig, "bolt_time", orig_bolt);
+        j.optFloatField(&first_orig, "heat_per_bullet", orig_heat);
+        j.optFloatField(&first_orig, "heat_drop", orig_heat_drop);
+        j.optFloatField(&first_orig, "speed", orig_speed);
+        j.optFloatField(&first_orig, "gravity", orig_grav);
+        j.optFloatField(&first_orig, "drag", orig_drag);
+        j.optFloatField(&first_orig, "pellets", orig_pellets);
+        j.optFloatField(&first_orig, "ttl", orig_ttl);
+        j.optFloatField(&first_orig, "max_count", orig_max_count);
+        j.optFloatField(&first_orig, "blast_radius", orig_br);
+        j.optFloatField(&first_orig, "blast_damage", orig_bd);
+        j.optFloatField(&first_orig, "blast_impulse", orig_bi);
+        j.optFloatField(&first_orig, "start_damage", orig_start_dmg);
+        j.optFloatField(&first_orig, "end_damage", orig_end_dmg);
+        j.optFloatField(&first_orig, "falloff_start", orig_falloff_s);
+        j.optFloatField(&first_orig, "falloff_end", orig_falloff_e);
+        j.optFloatField(&first_orig, "deploy_time", orig_deploy);
+        j.optBoolField(&first_orig, "support_req", orig_support_req);
+        j.optFloatField(&first_orig, "flame_radius", orig_flame_r);
+        j.optFloatField(&first_orig, "flame_ttl", orig_flame_ttl);
+        j.optFloatField(&first_orig, "flame_aoe_radius", orig_flame_aoe_r);
+        j.optFloatField(&first_orig, "flame_aoe_dur", orig_flame_aoe_d);
+        j.optFloatField(&first_orig, "flame_dot_dmg", orig_flame_dot);
+        j.optFloatField(&first_orig, "flame_probe_interval", orig_flame_probe);
+        j.optFloatField(&first_orig, "flare_range", orig_flare_range);
+        j.optFloatField(&first_orig, "detonate_range", orig_det_range);
+        j.optFloatField(&first_orig, "alt_rof", orig_alt_rof);
+        j.optFloatField(&first_orig, "alt_mag", orig_alt_mag);
+        j.optFloatField(&first_orig, "alt_bolt", orig_alt_bolt);
+        j.optFloatField(&first_orig, "alt_speed", orig_alt_speed);
+        j.optFloatField(&first_orig, "alt_gravity", orig_alt_grav);
+        j.optFloatField(&first_orig, "alt_start_damage", orig_alt_dmg);
+        j.raw("}}");
+    }
+
+    j.raw("]}");
+    return j.buf[0..j.pos];
+}
+
+fn flushLiveWeaponsExport(now: u64, force: bool) void {
+    if (state.alpha_client or live_json_path[0] == 0 or live_json_tmp_path[0] == 0) return;
+    if (!@atomicLoad(bool, &live_export_dirty, .acquire)) return;
+    if (!force and now < live_export_next_ms) return;
+    @atomicStore(bool, &live_export_dirty, false, .release);
+    live_export_next_ms = now + 1500;
+
+    const side: []const u8 = if (state.alpha_server) "server" else "solo";
+    var payload_len: usize = 0;
+    {
+        w.AcquireSRWLockShared(&tuning_lock);
+        defer w.ReleaseSRWLockShared(&tuning_lock);
+        const out = formatLiveWeaponsJson(&live_json_buf, side, now, weapon_reg[0..weapon_reg_count], true);
+        payload_len = out.len;
+    }
+    if (payload_len == 0) return;
+
+    const h = w.CreateFileW(
+        @ptrCast(&live_json_tmp_path),
+        w.GENERIC_WRITE,
+        w.FILE_SHARE_READ,
+        null,
+        w.CREATE_ALWAYS,
+        w.FILE_ATTRIBUTE_NORMAL,
+        null,
+    );
+    if (h == w.INVALID_HANDLE_VALUE) return;
+    var written: w.DWORD = 0;
+    const ok = w.WriteFile(h, live_json_buf[0..payload_len].ptr, @intCast(payload_len), &written, null) != 0 and
+        written == payload_len;
+    _ = w.CloseHandle(h);
+    if (ok) {
+        _ = w.MoveFileExW(@ptrCast(&live_json_tmp_path), @ptrCast(&live_json_path), w.MOVEFILE_REPLACE_EXISTING);
+    }
 }
 
 pub fn poll(now: u64, force: bool) void {
@@ -632,30 +1117,116 @@ pub fn poll(now: u64, force: bool) void {
     if (w.GetFileAttributesExW(@ptrCast(&tuning_path), w.GetFileExInfoStandard, &attr) != 0) {
         cur_ft = attr.ftLastWriteTime;
     }
-    if (!force and w.CompareFileTime(&cur_ft, &tuning_mtime) == 0) return;
+    if (force or w.CompareFileTime(&cur_ft, &tuning_mtime) != 0) {
+        const next_cfg = readTuningFile(@ptrCast(&tuning_path));
+        w.AcquireSRWLockExclusive(&tuning_lock);
+        tuning_mtime = cur_ft;
+        tuning_cfg = next_cfg;
+        reapplyAllLocked();
+        w.ReleaseSRWLockExclusive(&tuning_lock);
+        @atomicStore(bool, &live_export_dirty, true, .release);
+    }
 
-    const next_cfg = readTuningFile(@ptrCast(&tuning_path));
-    w.AcquireSRWLockExclusive(&tuning_lock);
-    defer w.ReleaseSRWLockExclusive(&tuning_lock);
-    tuning_mtime = cur_ft;
-    tuning_cfg = next_cfg;
-    reapplyAllLocked();
+    flushLiveWeaponsExport(now, force);
 }
 
 pub fn worldReset() void {
     if (!tuning_initialized) return;
     w.AcquireSRWLockExclusive(&tuning_lock);
-    defer w.ReleaseSRWLockExclusive(&tuning_lock);
     reflect.snapshots.resetWorld();
     weapon_reg_count = 0;
     tuning_applied_count = 0;
     rebuildRuleMapLocked();
     if (state.alpha_server) publishShm();
+    w.ReleaseSRWLockExclusive(&tuning_lock);
+    @atomicStore(bool, &live_export_dirty, true, .release);
+    flushLiveWeaponsExport(w.GetTickCount64(), true);
+}
+
+fn discoverWeaponSubObjects(reg: *WeaponReg) void {
+    var tbuf: [48]u8 = undefined;
+
+    if (reg.proj != 0 and reg.proj_type.isEmpty()) {
+        if (reflect.getObjectTypeName(reg.proj, &tbuf)) |tn| reg.proj_type.set(tn);
+    }
+
+    if (reg.ffd != 0 and reg.secondary_proj == 0) {
+        const sp = mem.spotPtr(reg.ffd + 0xE8);
+        if (sp != 0 and reflect.getObjectClassInfo(sp) != null) {
+            reg.secondary_proj = sp;
+            reg.secondary_expl = mem.spotPtr(sp + 0xB8);
+        }
+    }
+
+    if (reg.sw_data != 0) {
+        if (reg.custom_weapon == 0) {
+            var cw = reflect.resolveClassPtr(reg.sw_data, "CustomWeaponType");
+            if (cw == 0) {
+                const raw_cw = mem.spotPtr(reg.sw_data + 0x98);
+                if (raw_cw != 0 and reflect.getObjectClassInfo(raw_cw) != null) cw = raw_cw;
+            }
+            if (cw != 0) {
+                reg.custom_weapon = cw;
+                if (reflect.getObjectTypeName(cw, &tbuf)) |tn| reg.custom_type.set(tn);
+            }
+        }
+
+        if (!reg.sub_scanned) {
+            reg.sub_scanned = true;
+            const mod_off: usize = reflect.findArrayFieldOffset(reg.sw_data, "WeaponModifierData") orelse 0x190;
+            const mod_arr = mem.spotPtr(reg.sw_data + mod_off);
+            if (mem.spotPrefixedCount(mod_arr, 1, 32)) |group_cnt| {
+                reg.modifier_groups = @intCast(group_cnt);
+                for (0..group_cnt) |gi| {
+                    const elem = mod_arr + gi * 0x18;
+                    const mods_arr = mem.spotPtr(elem + 0x10);
+                    const mcnt = mem.spotPrefixedCount(mods_arr, 1, 32) orelse continue;
+                    for (0..mcnt) |mi| {
+                        const mod_ptr = mem.spotPtr(mods_arr + mi * 8);
+                        const tname = reflect.getObjectTypeName(mod_ptr, &tbuf) orelse continue;
+                        reg.addAltMod(mod_ptr);
+                        if (std.ascii.eqlIgnoreCase(tname, "WeaponFiringDataModifier")) {
+                            const aw = reflect.resolveClassPtr(mod_ptr, "WeaponFiring");
+                            if (aw != 0) {
+                                reg.alt_wfd = aw;
+                                reg.alt_ffd = mem.spotPtr(aw + 0x10);
+                                reg.alt_sway = mem.spotPtr(aw + 0x38);
+                            }
+                        } else if (std.ascii.eqlIgnoreCase(tname, "WeaponProjectileModifier")) {
+                            const ap = reflect.resolveClassPtr(mod_ptr, "ProjectileData");
+                            if (ap != 0) {
+                                reg.alt_proj = ap;
+                                reg.alt_expl = mem.spotPtr(ap + 0xB8);
+                            }
+                        }
+                    }
+                }
+            }
+            if (reg.alt_proj == 0 and reg.alt_ffd != 0) {
+                const ap = mem.spotPtr(reg.alt_ffd + 0xE0);
+                if (ap != 0 and reflect.getObjectClassInfo(ap) != null) {
+                    reg.alt_proj = ap;
+                    reg.alt_expl = mem.spotPtr(ap + 0xB8);
+                }
+            }
+        }
+    }
+
+    if (reg.alt_proj_type.isEmpty()) {
+        const ap = if (reg.alt_proj != 0) reg.alt_proj else reg.secondary_proj;
+        if (ap != 0) {
+            if (reflect.getObjectTypeName(ap, &tbuf)) |tn| reg.alt_proj_type.set(tn);
+        }
+    }
 }
 
 /// Register a weapon's live EBX DataContainers (deduplicated by `wfd` / `sw_data`).
 /// If tuning is active, immediately applies matching EBX rules and updates the lock-free rule map.
 pub fn registerWeapon(path_opt: ?[]const u8, unlock_asset: Addr, sw_data: Addr, wfd_in: Addr) void {
+    registerWeaponSlot(path_opt, unlock_asset, sw_data, wfd_in, false);
+}
+
+pub fn registerWeaponSlot(path_opt: ?[]const u8, unlock_asset: Addr, sw_data: Addr, wfd_in: Addr, is_clone_slot: bool) void {
     if (!tuning_initialized or (wfd_in == 0 and sw_data == 0 and unlock_asset == 0)) return;
     const wfd: Addr = if (wfd_in != 0) wfd_in else if (sw_data != 0) mem.spotPtr(sw_data + 0x90) else 0;
     const ffd: Addr = if (wfd != 0) mem.spotPtr(wfd + 0x10) else 0;
@@ -687,7 +1258,7 @@ pub fn registerWeapon(path_opt: ?[]const u8, unlock_asset: Addr, sw_data: Addr, 
     for (weapon_reg[0..weapon_reg_count]) |*e| {
         if ((wfd != 0 and e.wfd == wfd) or (sw_data != 0 and e.sw_data == sw_data)) {
             const needs_enrich = (unlock_asset != 0 and e.unlock_asset == 0) or
-                (sw_data != 0 and e.sw_data == 0) or
+                (sw_data != 0 and (e.sw_data == 0 or !e.sub_scanned)) or
                 (wfd != 0 and e.wfd == 0) or
                 (expl != 0 and e.expl == 0);
             if (!needs_enrich) {
@@ -731,12 +1302,16 @@ pub fn registerWeapon(path_opt: ?[]const u8, unlock_asset: Addr, sw_data: Addr, 
     if (sway != 0) target.sway = sway;
     if (proj != 0) target.proj = proj;
     if (expl != 0) target.expl = expl;
+    if (is_clone_slot) target.is_clone_slot = true;
+
+    discoverWeaponSubObjects(target);
 
     if (tuning_cfg.enabled) {
         tuning_applied_count += applyWeaponEbxLocked(&tuning_cfg, target);
         rebuildRuleMapLocked();
     }
     if (state.alpha_server) publishShm();
+    @atomicStore(bool, &live_export_dirty, true, .release);
 }
 
 // ---- Hot-Path Helpers (Zero ReadProcessMemory, Zero SRWLOCK, Zero String Compares) ----
@@ -1008,4 +1583,47 @@ test "parseTuningConfig parses global, weapon, and field rules cleanly with clam
     try std.testing.expect((mask & ActiveBit.EXPLOSION) != 0);
     try std.testing.expect((mask & ActiveBit.EBX) != 0);
     try std.testing.expect((mask & ActiveBit.FIELDS) != 0);
+}
+
+test "formatLiveWeaponsJson emits valid JSON with shared asset counts and modifier metadata" {
+    var regs: [2]WeaponReg = .{ .{}, .{} };
+    regs[0].path.set("Gameplay/Weapons/Gadgets/FlameThrower/U_FlameThrower");
+    regs[0].leaf.set("U_FlameThrower");
+    regs[0].family.set("FlameThrower");
+    regs[0].custom_type.set("FlameThrowerWeaponData");
+    regs[0].proj_type.set("FlameProjectileEntityData");
+    regs[0].proj = 0x1000;
+    regs[0].custom_weapon = 0x2000;
+
+    regs[1].path.set("Gameplay/Weapons/LMGs/BurtonLMR/U_WinchesterBurton_Wep_Trench");
+    regs[1].leaf.set("U_WinchesterBurton_Wep_Trench");
+    regs[1].family.set("BurtonLMR");
+    regs[1].proj_type.set("BulletEntityData");
+    regs[1].alt_proj_type.set("BulletEntityData");
+    regs[1].proj = 0x1000;
+    regs[1].alt_proj = 0x3000;
+    regs[1].modifier_groups = 1;
+    regs[1].addAltMod(0x4000);
+    regs[1].addAltMod(0x4000); // dedup check
+    regs[1].addAltMod(0x5000);
+
+    try std.testing.expectEqual(@as(u8, 2), regs[1].alt_mod_count);
+    try std.testing.expectEqual(@as(Addr, 0x2000), regs[0].rootObj(.custom_weapon_data));
+    try std.testing.expectEqual(@as(Addr, 0x3000), regs[1].rootObj(.alt_projectile_data));
+
+    var buf: [4096]u8 = undefined;
+    const json_str = formatLiveWeaponsJson(&buf, "server", 42000, &regs, false);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json_str, .{});
+    defer parsed.deinit();
+
+    const root = parsed.value.object;
+    try std.testing.expect(root.get("available").?.bool);
+    try std.testing.expectEqual(@as(i64, 2), root.get("count").?.integer);
+    const arr = root.get("weapons").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), arr.len);
+    try std.testing.expectEqualStrings("U_FlameThrower", arr[0].object.get("id").?.string);
+    try std.testing.expectEqual(@as(i64, 2), arr[0].object.get("shared_proj").?.integer);
+    try std.testing.expect(arr[0].object.get("caps").?.object.get("has_impact_flame").?.bool);
+    try std.testing.expect(arr[1].object.get("caps").?.object.get("has_alt").?.bool);
+    try std.testing.expectEqual(@as(i64, 2), arr[1].object.get("mods").?.integer);
 }

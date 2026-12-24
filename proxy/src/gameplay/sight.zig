@@ -228,7 +228,35 @@ pub fn inventory(player: Addr, body: Addr, bot: i32) void {
                     mem.spotPtr(firing + 0x130)
                 else
                     0;
-                tuning.registerWeapon(null, asset, sw_data, wfd);
+                tuning.registerWeaponSlot(null, asset, sw_data, wfd, false);
+            }
+        }
+    }
+
+    // Scan all live ServerSoldierWeapon slots in ServerSoldierWeaponsComponent+0x7C0 (up to 64)
+    // so AddCloneWeaponToSlot / dual-slot / asset-less weapons are also registered into tuning.
+    if (tuning.isInitialized()) {
+        const component = mem.spotPtr(body + 0x8E0);
+        var wbounds: [2]Addr = .{ 0, 0 };
+        if (component != 0 and
+            mem.spotPtr(component) == priority.t5_host + 0x2c69858 and
+            mem.spotRead(component + 0x7C0, std.mem.asBytes(&wbounds)) and
+            wbounds[0] != 0 and wbounds[1] > wbounds[0] and wbounds[1] - wbounds[0] <= 0x200)
+        {
+            const wcount: usize = (wbounds[1] - wbounds[0]) / 8;
+            for (0..wcount) |slot_usize| {
+                const weapon = mem.spotPtr(wbounds[0] + slot_usize * 8);
+                if (weapon == 0 or mem.spotPtr(weapon) != priority.t5_host + 0x2c6e6b8) continue;
+                const sw_data = mem.spotPtr(weapon + 0x30);
+                if (sw_data == 0) continue;
+                const firing = mem.spotPtr(mem.spotPtr(weapon + 0x288) + 0x2F0);
+                const wfd: Addr = if (firing != 0 and mem.spotPtr(firing) == priority.t5_host + 0x2dfbcc8)
+                    mem.spotPtr(firing + 0x130)
+                else
+                    0;
+                const slot: u32 = @intCast(slot_usize);
+                const is_clone = slot >= max_slots;
+                tuning.registerWeaponSlot(null, 0, sw_data, wfd, is_clone);
             }
         }
     }

@@ -365,7 +365,7 @@ fn readTypeInfoMeta(type_info: Addr) ?TypeInfoMeta {
     };
 }
 
-fn getObjectClassInfo(obj: Addr) ?Addr {
+pub fn getObjectClassInfo(obj: Addr) ?Addr {
     if (!memReadable(obj, 16)) return null;
     const vt = mem.spotPtr(obj);
     if (!inHost(vt)) return null;
@@ -385,6 +385,36 @@ fn getObjectClassInfo(obj: Addr) ?Addr {
 fn readTypeInfoName(type_info: Addr, buf: []u8) ?[]const u8 {
     const meta = readTypeInfoMeta(type_info) orelse return null;
     return mem.readGameString(mem.spotPtr(meta.info_data), buf);
+}
+
+pub fn getObjectTypeName(obj: Addr, buf: []u8) ?[]const u8 {
+    const ci = getObjectClassInfo(obj) orelse return null;
+    return readTypeInfoName(ci, buf);
+}
+
+/// Resolve a non-array Class* pointer field directly on a live DataContainer via TypeInfo.
+pub fn resolveClassPtr(obj: Addr, field_name: []const u8) Addr {
+    const ci = getObjectClassInfo(obj) orelse return 0;
+    const fd = findFieldInType(ci, field_name) orelse return 0;
+    if ((fd.flags & 0x0040) != 0) return 0;
+    if (fd.field_type != 0) {
+        if (readTypeInfoMeta(fd.field_type)) |m| {
+            if (m.kind != .class) return 0;
+        }
+    }
+    const ptr = mem.spotPtr(obj + fd.offset);
+    return if (getObjectClassInfo(ptr) != null) ptr else 0;
+}
+
+/// Find the byte offset of an array field on a live DataContainer via TypeInfo.
+pub fn findArrayFieldOffset(obj: Addr, field_name: []const u8) ?u16 {
+    const ci = getObjectClassInfo(obj) orelse return null;
+    const fd = findFieldInType(ci, field_name) orelse return null;
+    if ((fd.flags & 0x0040) == 0) {
+        const meta = if (fd.field_type != 0) readTypeInfoMeta(fd.field_type) else null;
+        if (meta == null or meta.?.kind != .array) return null;
+    }
+    return fd.offset;
 }
 
 fn findFieldInType(start_type: Addr, name: []const u8) ?FieldDesc {
@@ -525,6 +555,60 @@ pub fn patchFloatAddr(addr: Addr, mult: f64) u32 {
     const nv: f32 = @floatCast(@as(f64, orig_v) * mult);
     if (!std.math.isFinite(nv)) return 0;
     return if (snapshots.writeLive(addr, .float32, std.mem.asBytes(&nv))) 1 else 0;
+}
+
+/// Read original (pre-tuning) f32 at a raw address (returns null if unreadable or non-finite).
+pub fn readOrigFloatAddr(addr: Addr) ?f32 {
+    var orig_v: f32 = 0.0;
+    if (!snapshots.readOrigLive(addr, std.mem.asBytes(&orig_v)) or !std.math.isFinite(orig_v)) return null;
+    return orig_v;
+}
+
+/// Convert original scalar bytes of any supported FbKind to f64 (pure-logic helper).
+pub fn decodeScalarToF64(kind: FbKind, orig: []const u8) ?f64 {
+    const size = kind.scalarSize() orelse return null;
+    if (orig.len < size) return null;
+    return switch (kind) {
+        .float32 => blk: {
+            var v: f32 = undefined;
+            @memcpy(std.mem.asBytes(&v), orig[0..4]);
+            break :blk if (std.math.isFinite(v)) @as(f64, v) else null;
+        },
+        .float64 => blk: {
+            var v: f64 = undefined;
+            @memcpy(std.mem.asBytes(&v), orig[0..8]);
+            break :blk if (std.math.isFinite(v)) v else null;
+        },
+        .int32, .enum_type => @floatFromInt(std.mem.readInt(i32, orig[0..4], .little)),
+        .uint32 => @floatFromInt(std.mem.readInt(u32, orig[0..4], .little)),
+        .int16 => @floatFromInt(std.mem.readInt(i16, orig[0..2], .little)),
+        .uint16 => @floatFromInt(std.mem.readInt(u16, orig[0..2], .little)),
+        .int8 => @floatFromInt(std.mem.readInt(i8, orig[0..1], .little)),
+        .uint8 => @floatFromInt(orig[0]),
+        .boolean => if (orig[0] != 0) 1.0 else 0.0,
+        .int64 => @floatFromInt(std.mem.readInt(i64, orig[0..8], .little)),
+        .uint64 => @floatFromInt(std.mem.readInt(u64, orig[0..8], .little)),
+        else => null,
+    };
+}
+
+/// Read original (pre-tuning) scalar value along a Frostbite TypeInfo dot path as f32.
+pub fn readOrigF32Path(root_obj: Addr, dot_path: []const u8) ?f32 {
+    const rf = resolveFieldPath(root_obj, dot_path) orelse return null;
+    var orig_buf: [8]u8 = @splat(0);
+    if (!snapshots.readOrigLive(rf.addr, orig_buf[0..rf.size])) return null;
+    const v = decodeScalarToF64(rf.kind, orig_buf[0..rf.size]) orelse return null;
+    const f: f32 = @floatCast(v);
+    return if (std.math.isFinite(f)) f else null;
+}
+
+/// Read original (pre-tuning) boolean along a Frostbite TypeInfo dot path.
+pub fn readOrigBoolPath(root_obj: Addr, dot_path: []const u8) ?bool {
+    const rf = resolveFieldPath(root_obj, dot_path) orelse return null;
+    var orig_buf: [8]u8 = @splat(0);
+    if (!snapshots.readOrigLive(rf.addr, orig_buf[0..rf.size])) return null;
+    const v = decodeScalarToF64(rf.kind, orig_buf[0..rf.size]) orelse return null;
+    return v != 0.0;
 }
 
 // ---- Host Unit Tests (Pure Reflection Value Math & Snapshot Store) ----

@@ -3,7 +3,7 @@
 > **目标宿主**：`bf1_no_drm.exe`（Battlefield 1 build `5161504`）
 > **ImageBase**：`0x140000000`（下文中未注明绝对地址者均为相对 `host` 基址的 **RVA**）
 > **SHA-256**：`9191665b7e8221e9ffd759a5474ab75f68d5e421c8ad3f7a03b574e92cee3373`
-> **用途**：供后续 Phase 2 / Phase 3 逆向与运行时补丁开发直接查阅，避免重复反汇编核对。
+> **用途**：供运行时补丁开发及后续 Phase 2 / Phase 3 逆向直接查阅，避免重复反汇编核对。
 
 ---
 
@@ -44,14 +44,14 @@
 | `+0x00` | `const char*` | `m_name` | 字段名（与 Frosty Editor 中一致） |
 | `+0x08` | `uint16_t` | `m_flags` | 数组字段带 bit `0x0040`（常见 `0x0048`），标量/内联结构体为 `0x0000` |
 | `+0x0a` | `uint16_t` | `m_fieldOffset` | 相对所属 `Class` / `ValueType` 起始地址的字节偏移 |
-| `+0x10` | `TypeInfo*` | `m_fieldTypePtr` | 标量/内联 `ValueType`/数组指向运行期 `TypeInfo*`；**部分 `Class*` 指针字段（如 `PrimaryFire`、`WeaponSway`、`Sound`）在静态文件中为 `NULL`**，解析路径时可直接解引用对象指针并调用目标对象的 `vtable[0]()`（`GetType()`）拿到精确动态子类 `ClassInfo*` |
+| `+0x10` | `TypeInfo*` | `m_fieldTypePtr` | 标量/内联 `ValueType`/数组指向运行期 `TypeInfo*`；**部分 `Class*` 指针字段（如 `PrimaryFire`、`WeaponSway`、`CustomWeaponType`、`Sound`）在静态文件中为 `NULL`**，解析路径时可直接解引用对象指针并调用目标对象的 `vtable[0]()`（`GetType()`）拿到精确动态子类 `ClassInfo*` |
 
 ### 1.5 已验证 `m_flags` 与 `kind = (m_flags >> 4) & 0x1f` 编码表
 | 类型 | `InfoData` RVA | `m_flags` | `kind` | `m_totalSize` |
 | --- | --- | --- | --- | --- |
 | `ValueType`（如 `FireLogicData`、`Vec2`） | `0x3f36618` / `0x3dc2488` | `0x0029` / `0xd029` | **`2`** | 视结构体而定 |
 | `Class`（如 `WeaponFiringData`） | `0x3f36ad8` | `0x0035` | **`3`** | 视类而定 |
-| `Array` | — | 字段 `m_flags & 0x40` | **`4`** | `8`（指针） |
+| `Array` | — | 字段 `m_flags & 0x40` | **`4`** | `8`（指针，元素数在 `*(u32*)(ptr - 4)`） |
 | `CString` | `0x3dc21a0` | `0x407d` | **`7`** | `8` |
 | `Enum`（如 `FireLogicType`） | `0x3f357c0` | `0xc089` | **`8`** | `4` |
 | `Boolean` | `0x3dc2240` | `0xc0ad` | **`10`** | `1` |
@@ -70,22 +70,31 @@
 
 ---
 
-## 2. 武器、弹道与爆炸 EBX 数据结构偏移（全部从 PE 静态 `InfoData` 提取）
+## 2. 武器、弹道、爆炸与特殊武器 EBX 数据结构偏移（从 PE 静态 `InfoData` 实证）
 
 ### 2.1 `SoldierWeaponUnlockAsset`（`InfoData 0x3e8f438`，`size=0x110`）与 `UnlockAssetBase`（`0x3e4f360`，`size=0x58`）
 - `+0x10`: `Asset.Name`（`const char*`，如 `"Gameplay/Weapons/SMGs/MP18/U_MP18_Factory"`）
 - `+0x20`: `DebugUnlockId`
 - `+0x28`: `Identifier`
 - `+0xc8`: `NonStreamedBlueprint`（`SoldierWeaponBlueprint*` → `+0x40` 为 `Object`，即 `SoldierWeaponData*`）
+- `+0xe0`: `UnlockToApplyToCloneWeapon`（克隆武器附加解锁）
+- `+0xe8`: `AddCloneWeaponToSlot`（是否向武器组件额外追加克隆武器槽位）
 
 ### 2.2 `WeaponEntityData`（`0x3e8f9e8`，`size=0xb0`）→ `SoldierWeaponData`（`0x3e8fb00`，`size=0x230`）
 - `+0x80`: `WeaponClass`
 - `+0x88`: `WeaponStates`
 - `+0x90`: **`WeaponFiring`**（`WeaponFiringData*`）
+- `+0x98`: **`CustomWeaponType`**（`WeaponData*`，喷火器/近战/遥控炸药/针筒/扳手/潜望镜等子类入口）
 - `+0x180`: `DamageGiverName`（`const char*`）
-- `+0x190`: `WeaponModifierData`
+- `+0x190`: **`WeaponModifierData`**（动态数组，元素步长 **`0x18`**，见 §2.8）
 - `+0x1d0`: **`SoldierWeaponBlueprint`**（`SoldierWeaponBlueprint*` → `+0x10` 为蓝图 EBX 路径，如 `"Gameplay/Weapons/SMGs/MP18/MP18_Factory"`）
 - `+0x1d8`: `PersistenceId`
+- `+0x1f8`: `SwitchToCloneWeaponOnInput`（`Boolean`）
+- `+0x210`: `SwitchToCloneWhenOutOfAmmo`（`Boolean`）
+- `+0x220`: **`SupportIsRequiredForShooting`**（`Boolean`，坦克猎手/AT 火箭炮架枪限制）
+- `+0x221`: `SupportIsRequiredForZooming`（`Boolean`）
+- `+0x222`: `CopyCloneWeaponAmmo`（`Boolean`）
+- `+0x223`: `CopyCloneWeaponMags`（`Boolean`）
 - *(载具武器组件 `WeaponComponentData` 的 `WeaponFiringData*` 位于 `+0xd0`，见 `0x1adb693`)*
 
 ### 2.3 `WeaponFiringData`（`0x3f36ad8`，`size=0x60`）
@@ -103,8 +112,9 @@
   - `+0x80 + 0x10 = +0x90`: `InitialDirection`（`Vec3`）
   - `+0x80 + 0x20 = +0xa0`: **`InitialSpeed`**（`Vec3`，`x/y/z` 位于 `+0xa0/+0xa4/+0xa8`）
   - `+0x80 + 0x58 = +0xd8`: `MuzzleExplosion`
-  - `+0x80 + 0x60 = +0xe0`: **`ProjectileData`**（`BulletEntityData*` / `ProjectileEntityData*`）
-  - `+0x80 + 0x84 = +0x104`: `NumberOfBulletsPerShell`（`Int32`）
+  - `+0x80 + 0x60 = +0xe0`: **`ProjectileData`**（`ProjectileEntityData*` 及其 14 个子类）
+  - `+0x80 + 0x68 = +0xe8`: **`SecondaryProjectileData`**（`ProjectileEntityData*` 副弹丸指针）
+  - `+0x80 + 0x84 = +0x104`: **`NumberOfBulletsPerShell`**（`Int32`，霰弹单发弹丸/鹿弹数）
   - `+0x80 + 0x88 = +0x108`: `NumberOfBulletsPerShot`（`Int32`）
   - `+0x80 + 0x8c = +0x10c`: `NumberOfBulletsPerBurst`（`Int32`）
 - `+0x120`: **`OverHeat`**（`OverHeatData`，`0x3f36708`，`size=0x70`）
@@ -126,6 +136,7 @@
   - `+0x268 + 0x00 = +0x268`: **`MagazineCapacity`**（`Int32`）
   - `+0x268 + 0x04 = +0x26c`: **`NumberOfMagazines`**（`Int32`）
   - `+0x268 + 0x08 = +0x270`: `StripperClipSize`（`Int32`）
+  - `+0x268 + 0x18 = +0x280`: `AutoReplenishDelay`（`Float32`）
   - `+0x268 + 0x49 = +0x2b1`: `AutoReplenishMagazine`（`Boolean`）
 - `+0x2bc`: `UsePrimaryAmmo`（`Boolean`），`+0x2bd`: `UnlimitedAmmoForAI`（`Boolean`）
 
@@ -140,17 +151,30 @@
 - `+0x3d0`: `FirstShotZoomDispersionMultiplier`（`Float32`）
 - `+0x3d4`: `FirstShotRecoilMultiplier`（`Float32`）
 
-### 2.6 `BulletEntityData`（`0x3f36fa8`，`size=0x190`）
-- `+0xb8`（来自基类 `ProjectileEntityData`）：`Explosion`（`ExplosionEntityData*` / `VeniceExplosionEntityData*`）
-- `+0x140`: **`Gravity`**（`Float32`）
-- `+0x144`: **`Drag`**（`Float32`）
-- `+0x148`: `ImpactImpulse`（`Float32`）
-- `+0x168`: `StartDamage`（`Float32`）
-- `+0x16c`: `EndDamage`（`Float32`）
-- `+0x170`: `DamageFalloffStartDistance`（`Float32`）
-- `+0x174`: `DamageFalloffEndDistance`（`Float32`）
-- `+0x180`: `TimeToArmExplosion`（`Float32`）
-- `+0x18e`: `InstantHit`（`Boolean`）
+### 2.6 `ProjectileEntityData` 全量 14 个子类（含火焰/手雷/信号枪/导弹/布设物/补给球）
+
+| 类名 | 大小 | 父类 | 关键可调字段与偏移 |
+| --- | --- | --- | --- |
+| `ProjectileEntityData` | `0xF0` | `GamePhysicsEntityData` | `+0x90 InitialSpeed` (`f32`), `+0x94 TimeToLive` (`f32`), `+0x98 MaxCount` (`u32`), `+0xB8 Explosion` (`ExplosionEntityData*`), `+0xE0 DetonateOnTimeout` (`bool`) |
+| `MeshProjectileEntityData` | `0x130` | `ProjectileEntityData` | `+0xF0 InitialAngularVelocity` (`Vec3`), `+0x128 UnspawnAfterDetonationDelay` (`f32`), `+0x12C IsAttachable` (`bool`) |
+| `BulletEntityData` (`0x3f36fa8`) | `0x190` | `MeshProjectileEntityData` | `+0x140 Gravity`, `+0x144 Drag`, `+0x148 ImpactImpulse`, `+0x150 VehicleDetonationRadius`（防空火箭炮近炸半径）, `+0x168 StartDamage`, `+0x16C EndDamage`, `+0x170 DamageFalloffStartDistance`, `+0x174 DamageFalloffEndDistance`, `+0x180 TimeToArmExplosion`, `+0x18D HasVehicleDetonation` (`bool`), `+0x18E InstantHit` (`bool`) |
+| `FlameProjectileEntityData` | `0x110` | `ProjectileEntityData` | `+0xF0 Gravity` (`f32`), `+0x100 ImpactFlame` (`AttachableFlameEntityData*`)；**无 `Drag` 字段** |
+| `FlameProbeProjectileEntityData` | `0x110` | `FlameProjectileEntityData` | 继承 `FlameProjectileEntityData`（由 `FlameThrowerWeaponData+0x20` 引用） |
+| `AttachableFlameEntityData` | `0x120` | `ProjectileEntityData` | `+0x94 TimeToLive`（残火时长）, `+0xF0 ExclusiveRadius`（火焰铺开/互斥半径）, `+0x108 DamageOverTime`（`DamageAreaOverTimeEntityData*`）, `+0x110 AttachToCharacters`, `+0x111 AttachToVehicles`, `+0x112 ExcludeFriendlies` |
+| `GhostedProjectileEntityData` | `0x140` | `MeshProjectileEntityData` | 网络同步汇聚基类 |
+| `GrenadeEntityData` | `0x180` | `GhostedProjectileEntityData` | `+0x140 Gravity`, `+0x144 CollisionSpeedMultiplier`（弹跳系数）, `+0x148 MinBounceSpeed`, `+0x14C CollisionDamage` |
+| `FlareEntityData` | `0x190` | `GrenadeEntityData` | `+0x180 FlareRange`（信号枪侦察半径） |
+| `MissileEntityData` | `0x210` | `GhostedProjectileEntityData` | `+0x158 EngineStrength`, `+0x15C MaxSpeed`, `+0x160 EngineTimeToIgnition`, `+0x164 EngineTimeToLive`, `+0x16C TimeToArm`, `+0x17C Drag`, `+0x180 Gravity`, `+0x18C ImpactImpulse`, `+0x190 Damage` |
+| `ExplosionPackEntityData` | `0x1E0` | `GhostedProjectileEntityData` | 继承 `+0x98 MaxCount`（最大同时布设数）, `+0x198 VehicleDetonationSampleInterval`, `+0x19C SoldierDetonationSampleInterval`, `+0x1A0 GravityScale`, `+0x1A8 TimeToLiveOnPlayerDeath`, `+0x1AC Health`, `+0x1B4 DefuseRadius` |
+| `SupplySphereEntityData` | `0x210` | `ExplosionPackEntityData` | `+0x1E0 SupplyData`（`+0x00 Healing` → `HealingSupplyUnitSphereData*`, `+0x08 Ammo` → `AmmoSupplyUnitSphereData*`） |
+| `MedicBagHealingSphereEntityData` | `0x1F0` | `ExplosionPackEntityData` | `+0x1E0 Healer`（`HealingSphereData`：`+0x00 Radius`, `+0x04 HealthIncSpeed`） |
+| `VehicleProjectileEntityData` | `0x110` | `ProjectileEntityData` | `+0xF0 Vehicle*`, `+0xF8 EnterDelay`, `+0x104 AutoEnter`（迫击炮等部署型载具武器） |
+
+- **火焰持续伤害内联结构 `DamageAreaOverTimeEntityData`**（`size=0xA0`）：
+  - `+0x60 AoERadius` (`f32`), `+0x64 AoEDuration` (`f32`)
+  - `+0x68 DamageOverTime`（内联 `DamageOverTimeData` `size=0x28`）：`+0x00 DoTDuration` (`f32`), `+0x04 DoTTickDuration` (`f32`), `+0x08 DoTTickDamage` (`i32`), `+0x0C DoTSuppressionValue` (`f32`), `+0x21 DoTDamageFriendly` (`bool`)
+- **补给球基类 `SupplyUnitSphereData`**（`size=0x30`）：
+  - `+0x10 Radius` (`f32`), `+0x14 MaxRadius` (`f32`), `+0x1C SupplyIncSpeed` (`f32`), `+0x20 InstantRefill` (`f32`), `+0x24 SupplyPointsRefillSpeed` (`f32`), `+0x28 SupplyPointsCapacity` (`f32`), `+0x2D InfiniteCapacity` (`bool`)
 
 ### 2.7 `ExplosionEntityData`（`0x3e3eea8`，`size=0xd0`）→ `VeniceExplosionEntityData`（`0x3ec5828`，`size=0xe0`）
 - `+0x9c`: **`InnerBlastRadius`**（`Float32`）
@@ -166,6 +190,34 @@
 - `+0xc8`: `AllowDamageToOwner`（`Boolean`）
 - `+0xcf`: `Enabled`（`Boolean`）
 
+### 2.8 `CustomWeaponType`（`SoldierWeaponData +0x98`）与 `WeaponModifierData[]`（`+0x190`）
+
+#### `CustomWeaponType` 关键子类（均继承 `WeaponData`）
+| 类名 | 适用武器 | 关键可调字段与偏移 |
+| --- | --- | --- |
+| `FlameThrowerWeaponData` | 喷火兵 Wex | `+0x20 ProbeProjectileData` (`FlameProbeProjectileEntityData*`), `+0x28 FlameProbeInterval` (`f32`) |
+| `MeleeWeaponData` | 战壕奇兵棒、近战武器 | `+0x40 KillingBlowImpulse` (`f32`), `+0x48 InvalidMeleeAttackZone` (`f32`), `+0x50 Modifier`, `+0x59 UseSphereDamage` (`bool`) |
+| `DetonatedWeaponData` | 遥控炸药 (`U_Dynamite`) | `+0x28 Range` (`f32`, 遥控引爆距离), `+0x2C TimeBetweenDetonations` (`f32`), `+0x34 IndividualDetonation` (`bool`) |
+| `IndirectFireWeaponData` | 间瞄/迫击炮类 | `+0x20 Dispersion` (`IndirectFireDispersionData`), `+0x3C DelayBeforeAimingCamera` |
+| `MortarStrikeWeaponData` | 迫击炮打击类 | `+0x24 MaxStrikeDistance`, `+0x28 StrikeRadius` |
+| `SupplySphereWeaponData` | 弹药箱/医疗箱投掷武器 | `+0x20 SupplyData` |
+| `MedicBagHealingSphereWeaponData` | 绷带/医疗包武器 | `+0x20 Healer` (`Radius`/`HealthIncSpeed`), `+0x28 HealthPointsRefillSpeed`, `+0x2C HealthPointsPerBag` |
+| `DefibrillatorWeaponData` | 医疗针筒 (`U_Syringe`) | `+0x20 AttackTime`, `+0x24 FullHealthTime`, `+0x28 InitialStartHealth`, `+0x30 DefibActionCooldownTime`, `+0x34 DamageMinimumValue`, `+0x38 DamageMaximumValue`, `+0x3C MaxClientBodyDistance` |
+| `RepairToolWeaponData` | 维修工具 (`U_Wrench`) | `+0x3D RepairAllPartsTogether` (`bool`, 基类), `+0x40 RechargeSpeed` (`f32`) |
+| `MultipleTargetPainterWeaponData` | 战壕潜望镜 | `+0x28 TimeObjectIsSpotted`, `+0x2C Range`, `+0x30 Angle` |
+
+#### `WeaponModifierData[]`（波顿 LMR 燃烧弹匣、刘将军、M1903 实验等双模式修饰器）
+- 入口：`SoldierWeaponData +0x190`（`Array<WeaponModifierData>`，元素数在 `*(u32*)(arr - 4)`，步长 **`0x18`**）。
+- 每项 `WeaponModifierData`：`+0x00 UnlockAssetGuid`（16 字节）、`+0x10 Modifiers`（`Array<WeaponModifierBase*>`，元素数在 `*(u32*)(arr - 4)`，步长 **`8`**）。
+- 常见 `WeaponModifierBase` 子类（运行期均可通过 `GetType()` + `TypeInfo` 反射读写）：
+  - `WeaponFiringDataModifier`：`+0x18 WeaponFiring` (`WeaponFiringData*`)
+  - `WeaponProjectileModifier`：`+0x18 ProjectileData` (`ProjectileEntityData*`), `+0x28 MaxCount`
+  - `WeaponShotModifier`：`+0x50 InitialSpeed` (`Vec3`), `+0x60 NumberOfBulletsPerShell` (`i32`)
+  - `WeaponFireLogicModifier`：`+0x18 RateOfFire` (`f32`), `+0x1C RateOfFireForBurst` (`f32`)
+  - `WeaponMagazineModifier`：`+0x18 MagazineCapacity` (`i32`), `+0x1C NumberOfMagazines` (`i32`)
+  - `WeaponDispersionModifier`：`+0x18 HorizontalModifier` (`f32`), `+0x1C VerticalModifier` (`f32`)
+  - `SharedWeaponModifier`：`+0x20 AltReloadInfo`, `+0x50 AltBoltActionTime` (`f32`)
+
 ---
 
 ## 3. 核心全局单例、虚表与运行时对象链路
@@ -180,7 +232,7 @@
 | `ServerPlayer` | — | `+0x38` 身份 ID（MSK 人机前缀 `0x4246314400000000`），`+0x11a8` kit/role，`+0x1c34` team，`+0x1d08` slot，`+0x1d18` `ServerSoldierEntity*`，`+0x1d30` seat，`+0x1d38` vehicle |
 | 物品栏行数组偏移 | `*(uint32_t*)(host + 0x34a49b0)` | `player + offset + 0x740` 存 `[begin, end]`，每槽 `0x60` 字节，`+0x08` 为 `UnlockAsset*` |
 | `ServerSoldierEntity` | vtable `0x2c6c608` | `+0x210` `HealthComponent*`，`+0x288` `ServerPlayer*`，`+0x8e0` `ServerSoldierWeaponsComponent*` |
-| `ServerSoldierWeaponsComponent` | vtable `0x2c69858`（`ClassInfo 0x3e86db0`） | `+0x7c0..+0x7c8` `[begin, end]` 为 `ServerSoldierWeapon*` 指针数组 |
+| `ServerSoldierWeaponsComponent` | vtable `0x2c69858`（`ClassInfo 0x3e86db0`） | `+0x7c0..+0x7c8` `[begin, end]` 为 `ServerSoldierWeapon*` 指针数组（上限 `0x200` 字节 = **64 个槽位**；包含由 `AddCloneWeaponToSlot` 生成、在玩家 `0x60` 物品栏中可能无对应 `asset` 的克隆武器槽位） |
 | `ServerSoldierWeapon` | vtable `0x2c6e6b8` | `+0x30` `SoldierWeaponData*`，`+0x288` → `+0x2f0` 为 `WeaponFiring*` |
 | `WeaponFiring` | vtable `0x2dfbcc8`（ctor `0x1ad7d10`） | `+0x130` `WeaponFiringData*`，`+0x138` `&PrimaryFire->Ammo`（`ffd + 0x268`），`+0x140` 关联 sway/unlock |
 | `ServerWeaponFiring` | vtable `0x2dff798`（调用 `0x1ad7d10` 于 `0x1af2738`） | 内嵌 `WeaponFiring` 于 `+0x58` |
@@ -224,7 +276,7 @@
   - **全 59 MB 二进制唯一调用点**：`0xd2e697`（5 字节 `\xe8\x54\x37\x00\x00`，紧跟 `0xd2e669` 的 `SpawnDelay <= 0` 检查之后）。
   - 内部消费 `entity + 0x28` 的 `ShockwaveRadius (+0xb0)`、`BlastRadius (+0xa4)`、`BlastDamage (+0xa0)`，并通过虚表 `+0xc8` 及辅助函数 `0xd2b5d0` / `0xd2d040` 读取 `InnerBlastRadius (+0x9c)`、`BlastImpulse (+0xa8)`、`ShockwaveImpulse (+0xb4)`。
 
-### 4.4 客户端武器构造挂点（Phase 1 新增）
+### 4.4 客户端武器构造挂点
 - **`a5_client_weapon` 挂点**：`0x13c9d30`（10 字节 `\x48\x8d\x05\xd9\x89\x8a\x01\x48\x89\x03`，原指令 `lea rax, [rip+0x18a89d9]; mov [rbx], rax`，将 `ClientSoldierWeapon` 虚表 `0x2c72710` 写入 `[rbx]`；此时 `rsi` 为 `SoldierWeaponData*`）。
 
 ---

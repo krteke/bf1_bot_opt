@@ -140,6 +140,7 @@ pub const CLAIM_COUNT: usize = VEHICLE_CLAIMS.len;
 // ---- Runtime Numerical Tuning Shared Schema (`bf1bot_tuning.cfg`) ----
 
 pub const TUNING_FILENAME = "bf1bot_tuning.cfg";
+pub const WEAPONS_LIVE_FILENAME = "bf1bot_weapons_live.json";
 pub const TUNING_MAX_WEAPONS: usize = 64;
 pub const TUNING_MAX_FIELDS: usize = 128;
 
@@ -156,6 +157,11 @@ pub const TuningRoot = enum(u8) {
     bullet_entity_data = 3,
     explosion_entity_data = 4,
     soldier_weapon_data = 5,
+    custom_weapon_data = 6,
+    secondary_projectile_data = 7,
+    alt_firing_function_data = 8,
+    alt_projectile_data = 9,
+    weapon_modifier = 10,
 
     pub fn name(self: TuningRoot) []const u8 {
         return switch (self) {
@@ -165,6 +171,11 @@ pub const TuningRoot = enum(u8) {
             .bullet_entity_data => "BulletEntityData",
             .explosion_entity_data => "ExplosionEntityData",
             .soldier_weapon_data => "SoldierWeaponData",
+            .custom_weapon_data => "CustomWeaponData",
+            .secondary_projectile_data => "SecondaryProjectileData",
+            .alt_firing_function_data => "AltFiringFunctionData",
+            .alt_projectile_data => "AltProjectileData",
+            .weapon_modifier => "WeaponModifier",
         };
     }
 
@@ -177,6 +188,13 @@ pub const TuningRoot = enum(u8) {
         if (std.ascii.eqlIgnoreCase(s, "ExplosionEntityData") or
             std.ascii.eqlIgnoreCase(s, "VeniceExplosionEntityData")) return .explosion_entity_data;
         if (std.ascii.eqlIgnoreCase(s, "SoldierWeaponData")) return .soldier_weapon_data;
+        if (std.ascii.eqlIgnoreCase(s, "CustomWeaponData") or
+            std.ascii.eqlIgnoreCase(s, "CustomWeaponType")) return .custom_weapon_data;
+        if (std.ascii.eqlIgnoreCase(s, "SecondaryProjectileData")) return .secondary_projectile_data;
+        if (std.ascii.eqlIgnoreCase(s, "AltFiringFunctionData")) return .alt_firing_function_data;
+        if (std.ascii.eqlIgnoreCase(s, "AltProjectileData")) return .alt_projectile_data;
+        if (std.ascii.eqlIgnoreCase(s, "WeaponModifier") or
+            std.ascii.eqlIgnoreCase(s, "WeaponModifierBase")) return .weapon_modifier;
         return null;
     }
 };
@@ -367,6 +385,11 @@ test "protocol invariants" {
     try std.testing.expectEqual(@as(usize, 17), TUNING_CHANNELS.len);
     try std.testing.expectEqual(TuningRoot.bullet_entity_data, TuningRoot.parse("ProjectileEntityData").?);
     try std.testing.expectEqual(TuningRoot.explosion_entity_data, TuningRoot.parse("VeniceExplosionEntityData").?);
+    try std.testing.expectEqual(TuningRoot.custom_weapon_data, TuningRoot.parse("CustomWeaponType").?);
+    try std.testing.expectEqual(TuningRoot.alt_firing_function_data, TuningRoot.parse("AltFiringFunctionData").?);
+    try std.testing.expectEqual(TuningRoot.alt_projectile_data, TuningRoot.parse("AltProjectileData").?);
+    try std.testing.expectEqual(TuningRoot.secondary_projectile_data, TuningRoot.parse("SecondaryProjectileData").?);
+    try std.testing.expectEqual(TuningRoot.weapon_modifier, TuningRoot.parse("WeaponModifier").?);
     try std.testing.expect(TuningRoot.parse("BogusData") == null);
     try std.testing.expect(isValidTuningTarget("U_MP18_Factory"));
     try std.testing.expect(isValidTuningTarget("*"));

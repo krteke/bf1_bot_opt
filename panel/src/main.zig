@@ -2,6 +2,7 @@
 //! Static web UI & equipment catalogs are embedded via `@embedFile`; live SHM sync shares `shared/shm.zig`.
 
 const std = @import("std");
+const protocol = @import("protocol");
 const ui_assets = @import("ui_assets");
 const schema = @import("schema.zig");
 const config_store = @import("config_store.zig");
@@ -282,6 +283,10 @@ fn handleRequestInner(app: *AppState, arena: std.mem.Allocator, req: *std.http.S
                     const cp = try std.fs.path.join(arena, &.{ gd, "config.txt" });
                     break :blk config_store.fileMtimeSec(app.io, cp);
                 } else 0.0;
+                const weapons_live_mtime: f64 = if (gd.len > 0) blk: {
+                    const wp = try std.fs.path.join(arena, &.{ gd, protocol.WEAPONS_LIVE_FILENAME });
+                    break :blk config_store.fileMtimeSec(app.io, wp);
+                } else 0.0;
                 const panel = if (gd.len > 0) live_sync.readLivePanel(arena, app.io, gd) else live_sync.LivePanel{};
                 var aw: std.Io.Writer.Allocating = .init(arena);
                 const w = &aw.writer;
@@ -293,8 +298,13 @@ fn handleRequestInner(app: *AppState, arena: std.mem.Allocator, req: *std.http.S
                 } else {
                     try w.writeAll("{\"has_log\":false}");
                 }
-                try w.print(",\"config_mtime\":{d:.6}}}", .{cfg_mtime});
+                try w.print(",\"config_mtime\":{d:.6},\"weapons_live_mtime\":{d:.6}}}", .{ cfg_mtime, weapons_live_mtime });
                 sendJson(req, .ok, aw.written());
+                return;
+            } else if (std.mem.eql(u8, path, "/api/weapons/live")) {
+                const gd = try app.getGameDirCopy(arena);
+                const body = live_sync.readLiveWeaponsJson(arena, app.io, gd);
+                sendJson(req, .ok, body);
                 return;
             } else if (std.mem.eql(u8, path, "/api/logs")) {
                 const gd = try app.getGameDirCopy(arena);

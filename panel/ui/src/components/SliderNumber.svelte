@@ -6,6 +6,7 @@
     label: string;
     hint?: string;
     desc?: string;
+    preview?: string;
     value: number;
     min: number;
     max: number;
@@ -21,6 +22,7 @@
     label,
     hint = '',
     desc = '',
+    preview = '',
     value,
     min,
     max,
@@ -64,6 +66,11 @@
       </div>
       {#if desc && !compact}
         <p class="text-[11px] text-bf-muted/80 truncate mt-0.5 font-mono">{desc}</p>
+      {/if}
+      {#if preview && !compact}
+        <p class="text-[11px] font-mono tabular-nums mt-0.5 {modified ? 'text-bf-ok' : 'text-bf-info/85'}">
+          {preview}
+        </p>
       {/if}
     </div>
 

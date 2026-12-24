@@ -10,6 +10,7 @@ import type {
   ConfigData,
   DiffItem,
   LivePanelData,
+  LiveWeaponInfo,
   PageId,
   PanelStateResponse,
   RunningProcess,
@@ -143,8 +144,12 @@ class PanelStore {
   processes = $state<RunningProcess[]>([]);
   livePanel = $state<LivePanelData>({ online: false });
   telemetry = $state<TelemetryData>({ has_log: false });
+  liveWeapons = $state<LiveWeaponInfo[]>([]);
+  liveWeaponsAvailable = $state(false);
+  liveWeaponsSide = $state('');
   externalModified = $state(false);
   lastKnownMtime = 0;
+  private lastWeaponsLiveMtime = -1;
 
   // Launch command options (persisted locally, never hardcoded)
   launchProtonPath = $state(readLocalStorage('bf1_launch_proton', ''));
@@ -330,6 +335,34 @@ class PanelStore {
     return this.catalogIndexMap.get(target.toLowerCase()) ?? { label: target };
   }
 
+  lookupLiveWeapon(target: string): LiveWeaponInfo | undefined {
+    if (!target || target === '*' || this.liveWeapons.length === 0) return undefined;
+    const low = target.trim().toLowerCase();
+    const stripU = (s: string) => (s.startsWith('u_') ? s.slice(2) : s);
+    const bare = stripU(low);
+    // Exact / U_-normalized match first
+    for (const w of this.liveWeapons) {
+      const wid = w.id.toLowerCase();
+      if (wid === low || stripU(wid) === bare) return w;
+    }
+    // Family match fallback
+    for (const w of this.liveWeapons) {
+      if (w.family && w.family.toLowerCase() === low) return w;
+    }
+    return undefined;
+  }
+
+  async refreshLiveWeapons(): Promise<void> {
+    try {
+      const res = await api.liveWeapons();
+      this.liveWeaponsAvailable = Boolean(res.available);
+      this.liveWeaponsSide = res.side || '';
+      this.liveWeapons = res.weapons || [];
+    } catch {
+      // silent during polling
+    }
+  }
+
   // ---- Lifecycle & Sync ----
 
   applyLoadedState(state: PanelStateResponse, opts?: { keepTuningDraft?: boolean }): void {
@@ -364,7 +397,7 @@ class PanelStore {
       this.userPresets = boot.user_presets || [];
       this.rebuildCatalogIndex();
       this.applyLoadedState(boot.state);
-      await this.pollLive();
+      await Promise.all([this.pollLive(), this.refreshLiveWeapons()]);
       this.startPolling();
     } catch (err) {
       this.bootError = err instanceof Error ? err.message : String(err);
@@ -394,6 +427,17 @@ class PanelStore {
       ) {
         this.externalModified = true;
       }
+      const wm = data.weapons_live_mtime ?? 0;
+      if (wm !== this.lastWeaponsLiveMtime) {
+        this.lastWeaponsLiveMtime = wm;
+        if (wm > 0) {
+          void this.refreshLiveWeapons();
+        } else {
+          this.liveWeaponsAvailable = false;
+          this.liveWeapons = [];
+          this.liveWeaponsSide = '';
+        }
+      }
     } catch {
       // silent during transient polling
     }
@@ -403,7 +447,7 @@ class PanelStore {
     try {
       const st = await api.state();
       this.applyLoadedState(st);
-      await this.pollLive();
+      await Promise.all([this.pollLive(), this.refreshLiveWeapons()]);
       this.notify('已从磁盘重新加载配置与状态', 'ok');
     } catch (err) {
       this.notify(err instanceof Error ? err.message : String(err), 'err');
@@ -415,7 +459,8 @@ class PanelStore {
       const st = await api.setGameDir(path.trim());
       this.applyLoadedState(st);
       this.dirPopoverOpen = false;
-      await this.pollLive();
+      this.lastWeaponsLiveMtime = -1;
+      await Promise.all([this.pollLive(), this.refreshLiveWeapons()]);
       this.notify('已切换游戏目录', 'ok');
       return true;
     } catch (err) {

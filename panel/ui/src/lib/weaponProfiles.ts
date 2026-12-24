@@ -1,5 +1,7 @@
 import type {
   CatalogItem,
+  LiveWeaponInfo,
+  LiveWeaponOrig,
   TuningFieldOp,
   TuningFieldRule,
   TuningGlobal,
@@ -81,6 +83,12 @@ export interface SpecialReflectField {
   sliderMax?: number;
   step?: number;
   hint?: string;
+  /** Optional Phase B live baseline key from `bf1bot_weapons_live.json::orig` */
+  liveOrigKey?: keyof LiveWeaponOrig;
+  liveUnit?: string;
+  liveRoundInt?: boolean;
+  /** Visual grouping: 'alt' renders under the dual-mode / secondary-mag card */
+  group?: 'special' | 'alt';
 }
 
 export interface WeaponProfile {
@@ -102,6 +110,11 @@ export const TUNING_ROOT_OBJS: TuningRootObj[] = [
   'BulletEntityData',
   'ExplosionEntityData',
   'SoldierWeaponData',
+  'CustomWeaponData',
+  'SecondaryProjectileData',
+  'AltFiringFunctionData',
+  'AltProjectileData',
+  'WeaponModifier',
 ];
 
 const FIELD_DEPLOY_TIME: SpecialReflectField = {
@@ -117,6 +130,8 @@ const FIELD_DEPLOY_TIME: SpecialReflectField = {
   sliderMax: 2.5,
   step: 0.05,
   hint: '<1 更快',
+  liveOrigKey: 'deploy_time',
+  liveUnit: 's',
 };
 
 const FIELD_FALLOFF_START: SpecialReflectField = {
@@ -132,6 +147,8 @@ const FIELD_FALLOFF_START: SpecialReflectField = {
   sliderMax: 4,
   step: 0.1,
   hint: '>1 衰减更晚',
+  liveOrigKey: 'falloff_start',
+  liveUnit: 'm',
 };
 
 const FIELD_FALLOFF_END: SpecialReflectField = {
@@ -147,6 +164,8 @@ const FIELD_FALLOFF_END: SpecialReflectField = {
   sliderMax: 4,
   step: 0.1,
   hint: '>1 衰减更缓',
+  liveOrigKey: 'falloff_end',
+  liveUnit: 'm',
 };
 
 const FIELD_BOLT_TIME: SpecialReflectField = {
@@ -162,6 +181,97 @@ const FIELD_BOLT_TIME: SpecialReflectField = {
   sliderMax: 2.5,
   step: 0.05,
   hint: '<1 更快',
+  liveOrigKey: 'bolt_time',
+  liveUnit: 's',
+};
+
+const FIELD_ALT_ROF: SpecialReflectField = {
+  id: 'alt_rof',
+  label: '副模式 / 燃烧弹匣射速',
+  desc: 'WeaponModifier.RateOfFire（独立覆盖副模式修饰器射速）',
+  root_obj: 'WeaponModifier',
+  path: 'RateOfFire',
+  op: 'mul',
+  kind: 'mult',
+  min: 0.1,
+  max: 10,
+  sliderMax: 4,
+  step: 0.05,
+  hint: '>1 更快',
+  liveOrigKey: 'alt_rof',
+  liveUnit: 'RPM',
+  group: 'alt',
+};
+
+const FIELD_ALT_MAG: SpecialReflectField = {
+  id: 'alt_mag',
+  label: '副模式 / 燃烧弹匣容量',
+  desc: 'WeaponModifier.MagazineCapacity（独立覆盖副弹匣装弹数）',
+  root_obj: 'WeaponModifier',
+  path: 'MagazineCapacity',
+  op: 'mul',
+  kind: 'mult',
+  min: 0.1,
+  max: 20,
+  sliderMax: 5,
+  step: 0.1,
+  hint: '>1 更多',
+  liveOrigKey: 'alt_mag',
+  liveUnit: '发',
+  liveRoundInt: true,
+  group: 'alt',
+};
+
+const FIELD_ALT_BOLT: SpecialReflectField = {
+  id: 'alt_bolt',
+  label: '副模式拉栓时长',
+  desc: 'WeaponModifier.AltBoltActionTime（<1 副栓动模式拉栓更快）',
+  root_obj: 'WeaponModifier',
+  path: 'AltBoltActionTime',
+  op: 'mul',
+  kind: 'mult',
+  min: 0.1,
+  max: 5,
+  sliderMax: 2.5,
+  step: 0.05,
+  hint: '<1 更快',
+  liveOrigKey: 'alt_bolt',
+  liveUnit: 's',
+  group: 'alt',
+};
+
+const FIELD_ALT_PROJ_DMG: SpecialReflectField = {
+  id: 'alt_proj_dmg',
+  label: '副弹丸起始伤害',
+  desc: 'AltProjectileData.StartDamage（独立调节燃烧弹/副模式弹丸基础威力）',
+  root_obj: 'AltProjectileData',
+  path: 'StartDamage',
+  op: 'mul',
+  kind: 'mult',
+  min: 0.1,
+  max: 20,
+  sliderMax: 5,
+  step: 0.1,
+  hint: '>1 伤害更高',
+  liveOrigKey: 'alt_start_damage',
+  group: 'alt',
+};
+
+const FIELD_ALT_PROJ_GRAV: SpecialReflectField = {
+  id: 'alt_proj_grav',
+  label: '副弹丸重力下坠',
+  desc: 'AltProjectileData.Gravity（0 无下坠）',
+  root_obj: 'AltProjectileData',
+  path: 'Gravity',
+  op: 'mul',
+  kind: 'mult',
+  min: 0,
+  max: 5,
+  sliderMax: 3,
+  step: 0.05,
+  hint: '0 无下坠',
+  liveOrigKey: 'alt_gravity',
+  group: 'alt',
 };
 
 const FIELD_NO_BIPOD: SpecialReflectField = {
@@ -243,13 +353,58 @@ const SCOUT_BOLT_FAMILIES = new Set([
   'enfield1917',
 ]);
 
-export function resolveWeaponProfile(target: string, meta?: CatalogItem): WeaponProfile {
+export function resolveWeaponProfile(
+  target: string,
+  meta?: CatalogItem,
+  live?: LiveWeaponInfo,
+): WeaponProfile {
+  const base = resolveStaticWeaponProfile(target, meta, live);
+  if (!live) return base;
+
+  // Dynamically enrich unknown/DLC/Mod weapons from live Frostbite TypeInfo caps.
+  const ebxKeys = [...base.ebxKeys];
+  const specialFields = [...base.specialFields];
+  let showBlast = base.showBlast;
+
+  if (live.caps.has_expl && !showBlast) {
+    showBlast = true;
+  }
+  if (live.caps.has_overheat && !ebxKeys.includes('overheat') && base.archetype !== 'melee') {
+    ebxKeys.push('overheat');
+  }
+  if (live.caps.has_alt && base.archetype !== 'dual_mode') {
+    const existingIds = new Set(specialFields.map((s) => s.id));
+    for (const f of [FIELD_ALT_ROF, FIELD_ALT_MAG, FIELD_ALT_PROJ_DMG, FIELD_ALT_PROJ_GRAV]) {
+      if (!existingIds.has(f.id)) specialFields.push(f);
+    }
+  }
+  if (live.caps.has_support_req && !specialFields.some((s) => s.id === 'no_bipod')) {
+    specialFields.unshift(FIELD_NO_BIPOD);
+  }
+
+  return {
+    ...base,
+    showBlast,
+    ebxKeys,
+    specialFields,
+  };
+}
+
+function resolveStaticWeaponProfile(
+  target: string,
+  meta?: CatalogItem,
+  live?: LiveWeaponInfo,
+): WeaponProfile {
   const id = target.trim();
   const low = id.toLowerCase();
   const grp = (meta?.group || '').toLowerCase();
 
-  // 1. Wex Flamethrower
-  if (low.includes('flamethrower')) {
+  // 1. Wex Flamethrower (static ID or live FlameProjectileEntityData / FlameThrowerWeaponData)
+  if (
+    low.includes('flamethrower') ||
+    live?.caps.has_impact_flame ||
+    live?.custom_type.toLowerCase().includes('flamethrower')
+  ) {
     return {
       archetype: 'flamethrower',
       badge: '喷火器原型',
@@ -276,6 +431,8 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
           sliderMax: 3.5,
           step: 0.1,
           hint: '>1 射程更远',
+          liveOrigKey: 'ttl',
+          liveUnit: 's',
         },
         {
           id: 'flame_radius',
@@ -290,6 +447,8 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
           sliderMax: 3.5,
           step: 0.1,
           hint: '>1 覆盖更宽',
+          liveOrigKey: 'flame_radius',
+          liveUnit: 'm',
         },
         {
           id: 'flame_linger',
@@ -304,6 +463,8 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
           sliderMax: 4,
           step: 0.1,
           hint: '>1 烧得更久',
+          liveOrigKey: 'flame_ttl',
+          liveUnit: 's',
         },
         {
           id: 'flame_aoe_radius',
@@ -318,6 +479,8 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
           sliderMax: 3.5,
           step: 0.1,
           hint: '>1 灼烧圈更大',
+          liveOrigKey: 'flame_aoe_radius',
+          liveUnit: 'm',
         },
         {
           id: 'flame_aoe_dur',
@@ -332,6 +495,8 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
           sliderMax: 4,
           step: 0.1,
           hint: '>1 持续更久',
+          liveOrigKey: 'flame_aoe_dur',
+          liveUnit: 's',
         },
         {
           id: 'flame_dot_dmg',
@@ -346,13 +511,15 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
           sliderMax: 4,
           step: 0.1,
           hint: '>1 灼烧更疼',
+          liveOrigKey: 'flame_dot_dmg',
+          liveRoundInt: true,
         },
         {
           id: 'flame_probe_interval',
           label: '火焰探测间隔',
-          desc: 'FlameThrowerWeaponData.FlameProbeInterval（<1 火焰判定更密集）',
-          root_obj: 'SoldierWeaponData',
-          path: 'CustomWeaponType.FlameProbeInterval',
+          desc: 'CustomWeaponData.FlameProbeInterval（<1 火焰判定更密集）',
+          root_obj: 'CustomWeaponData',
+          path: 'FlameProbeInterval',
           op: 'mul',
           kind: 'mult',
           min: 0.2,
@@ -360,6 +527,8 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
           sliderMax: 2,
           step: 0.05,
           hint: '<1 更密集',
+          liveOrigKey: 'flame_probe_interval',
+          liveUnit: 's',
         },
       ],
     };
@@ -377,16 +546,31 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
       archetype: 'dual_mode',
       badge: '双模式 / 双弹匣',
       tagline: low.includes('burton')
-        ? '双弹匣切换（常规弹 + 燃烧弹）'
-        : '半自动 / 栓动双射击模式',
-      notice:
-        'Phase A 下修改作用于主射击模式与伤害/爆炸钩子；波顿燃烧弹及副模式修饰器（WeaponModifierData[]）独立切换将在 Phase B 补齐。',
+        ? '双弹匣切换（常规弹 + 燃烧弹）：主滑块同步作用于双弹匣，下方可单独微调副模式修饰器与副弹丸'
+        : '半自动 / 栓动双射击模式：主滑块同步作用于双模式，下方可单独微调副模式修饰器与副弹丸',
       showDamage: true,
       showBlast: false,
       ebxKeys: ['rof', 'mag', 'reload', 'recoil', 'spread', 'speed', 'grav', 'drag'],
       specialFields: isBoltAlt
-        ? [FIELD_BOLT_TIME, FIELD_DEPLOY_TIME, FIELD_FALLOFF_START]
-        : [FIELD_DEPLOY_TIME, FIELD_FALLOFF_START, FIELD_FALLOFF_END],
+        ? [
+            FIELD_BOLT_TIME,
+            FIELD_DEPLOY_TIME,
+            FIELD_FALLOFF_START,
+            FIELD_ALT_ROF,
+            FIELD_ALT_MAG,
+            FIELD_ALT_BOLT,
+            FIELD_ALT_PROJ_DMG,
+            FIELD_ALT_PROJ_GRAV,
+          ]
+        : [
+            FIELD_DEPLOY_TIME,
+            FIELD_FALLOFF_START,
+            FIELD_FALLOFF_END,
+            FIELD_ALT_ROF,
+            FIELD_ALT_MAG,
+            FIELD_ALT_PROJ_DMG,
+            FIELD_ALT_PROJ_GRAV,
+          ],
     };
   }
 
@@ -428,20 +612,23 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
     low.includes('tripwire')
   ) {
     const special: SpecialReflectField[] = [
-      {
-        id: 'pack_max_count',
-        label: '最大同时布设数',
-        desc: 'ExplosionPackEntityData.MaxCount（地图上可同时存在的数量）',
-        root_obj: 'BulletEntityData',
-        path: 'MaxCount',
-        op: 'mul',
-        kind: 'mult',
-        min: 0.5,
-        max: 10,
-        sliderMax: 5,
-        step: 0.5,
-        hint: '>1 铺更多',
-      },
+        {
+          id: 'pack_max_count',
+          label: '最大同时布设数',
+          desc: 'ExplosionPackEntityData.MaxCount（地图上可同时存在的数量）',
+          root_obj: 'BulletEntityData',
+          path: 'MaxCount',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.5,
+          max: 10,
+          sliderMax: 5,
+          step: 0.5,
+          hint: '>1 铺更多',
+          liveOrigKey: 'max_count',
+          liveUnit: '个',
+          liveRoundInt: true,
+        },
       FIELD_AUTO_REPLENISH,
     ];
     if (low.includes('dynamite')) {
@@ -449,8 +636,8 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
         id: 'dynamite_range',
         label: '遥控引爆距离',
         desc: 'DetonatedWeaponData.Range',
-        root_obj: 'SoldierWeaponData',
-        path: 'CustomWeaponType.Range',
+        root_obj: 'CustomWeaponData',
+        path: 'Range',
         op: 'mul',
         kind: 'mult',
         min: 0.2,
@@ -458,6 +645,8 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
         sliderMax: 5,
         step: 0.1,
         hint: '>1 遥控更远',
+        liveOrigKey: 'detonate_range',
+        liveUnit: 'm',
       });
     }
     return {
@@ -499,6 +688,8 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
         sliderMax: 3,
         step: 0.1,
         hint: isFlare ? '>1 点亮更久' : '<1 更快炸',
+        liveOrigKey: 'ttl',
+        liveUnit: 's',
       },
       {
         id: 'grenade_bounce',
@@ -530,6 +721,8 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
         sliderMax: 4,
         step: 0.1,
         hint: '>1 侦察范围更大',
+        liveOrigKey: 'flare_range',
+        liveUnit: 'm',
       });
     }
     return {
@@ -827,6 +1020,9 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
           sliderMax: 3,
           step: 0.2,
           hint: '>1 弹丸更多',
+          liveOrigKey: 'pellets',
+          liveUnit: '颗',
+          liveRoundInt: true,
         },
         FIELD_DEPLOY_TIME,
         FIELD_FALLOFF_START,
@@ -887,6 +1083,8 @@ export function resolveWeaponProfile(target: string, meta?: CatalogItem): Weapon
           sliderMax: 4,
           step: 0.1,
           hint: '>1 降温更快',
+          liveOrigKey: 'heat_drop',
+          liveUnit: '/s',
         },
         {
           id: 'heat_delay',
@@ -978,4 +1176,55 @@ export function countModifiedWeaponChannels(rule: TuningWeaponRule, fields: Tuni
     if (f.target.toLowerCase() === tLow) n++;
   }
   return n;
+}
+
+function fmtNum(v: number, roundInt = false): string {
+  if (!Number.isFinite(v)) return '0';
+  if (roundInt) return String(Math.max(1, Math.round(v)));
+  const abs = Math.abs(v);
+  if (abs >= 100) return String(Math.round(v));
+  if (abs >= 10) return Number(v.toFixed(1)).toString();
+  return Number(v.toFixed(2)).toString();
+}
+
+/** Format real `原版 X → 调后 Y` preview string from live weapon baseline + effective multiplier. */
+export function formatLivePreview(
+  orig: number | undefined,
+  mult: number,
+  unit = '',
+  roundInt = false,
+): string {
+  if (orig === undefined || !Number.isFinite(orig)) return '';
+  const suffix = unit ? ` ${unit}` : '';
+  if (isNearOne(mult)) {
+    return `局内原版 ${fmtNum(orig, roundInt)}${suffix}`;
+  }
+  const next = roundInt ? Math.max(1, Math.round(orig * mult)) : orig * mult;
+  return `原版 ${fmtNum(orig, roundInt)} → ${fmtNum(next, roundInt)}${suffix}`;
+}
+
+export function formatEbxLivePreview(
+  key: EbxChannelSpec['key'],
+  orig: LiveWeaponOrig | undefined,
+  mult: number,
+): string {
+  if (!orig) return '';
+  switch (key) {
+    case 'rof':
+      return formatLivePreview(orig.rof, mult, 'RPM');
+    case 'mag':
+      return formatLivePreview(orig.mag, mult, '发', true);
+    case 'reload':
+      return formatLivePreview(orig.reload, mult, 's');
+    case 'overheat':
+      return formatLivePreview(orig.heat_per_bullet, mult, '/发');
+    case 'speed':
+      return formatLivePreview(orig.speed, mult, 'm/s');
+    case 'grav':
+      return formatLivePreview(orig.gravity, mult, 'm/s²');
+    case 'drag':
+      return formatLivePreview(orig.drag, mult);
+    default:
+      return '';
+  }
 }

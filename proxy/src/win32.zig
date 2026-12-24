@@ -51,6 +51,7 @@ pub const OPEN_ALWAYS: DWORD = 4;
 pub const FILE_ATTRIBUTE_READONLY: DWORD = 0x00000001;
 pub const FILE_ATTRIBUTE_NORMAL: DWORD = 0x00000080;
 pub const FILE_BEGIN: DWORD = 0;
+pub const MOVEFILE_REPLACE_EXISTING: DWORD = 0x00000001;
 
 pub const PAGE_NOACCESS: DWORD = 0x01;
 pub const PAGE_READONLY: DWORD = 0x02;
@@ -478,6 +479,7 @@ pub extern "kernel32" fn WriteFile(
 ) callconv(.winapi) BOOL;
 pub extern "kernel32" fn SetFilePointerEx(hFile: HANDLE, liDistanceToMove: i64, lpNewFilePointer: ?*i64, dwMoveMethod: DWORD) callconv(.winapi) BOOL;
 pub extern "kernel32" fn SetEndOfFile(hFile: HANDLE) callconv(.winapi) BOOL;
+pub extern "kernel32" fn MoveFileExW(lpExistingFileName: [*:0]const WCHAR, lpNewFileName: ?[*:0]const WCHAR, dwFlags: DWORD) callconv(.winapi) BOOL;
 pub extern "kernel32" fn Sleep(dwMilliseconds: DWORD) callconv(.winapi) void;
 pub extern "kernel32" fn VirtualAlloc(lpAddress: ?LPVOID, dwSize: SIZE_T, flAllocationType: DWORD, flProtect: DWORD) callconv(.winapi) ?LPVOID;
 pub extern "kernel32" fn VirtualFree(lpAddress: LPVOID, dwSize: SIZE_T, dwFreeType: DWORD) callconv(.winapi) BOOL;

@@ -71,7 +71,7 @@ pub const TuningConfig = struct {
         var aw: std.Io.Writer.Allocating = .init(arena);
         const w = &aw.writer;
         try w.writeAll(
-            "# BF1BOT Runtime Numerical Tuning (Phase 1)\n" ++
+            "# BF1BOT Runtime Numerical Tuning\n" ++
                 "# Auto-backed-up original values are restored losslessly when rules are removed or disabled.\n" ++
                 "version=1\n",
         );
@@ -379,7 +379,8 @@ test "TuningConfig JSON validate -> renderCfg -> parseCfg roundtrip" {
         \\    { "target": "U_MP18_Factory", "apply_to": "human_only", "dmg_h": 3.0, "rof": 1.5, "mag": 2.0 }
         \\  ],
         \\  "fields": [
-        \\    { "target": "*", "root_obj": "BulletEntityData", "path": "Gravity", "op": "set", "value": 0 }
+        \\    { "target": "*", "root_obj": "BulletEntityData", "path": "Gravity", "op": "set", "value": 0 },
+        \\    { "target": "U_WinchesterBurton_Wep_Trench", "root_obj": "WeaponModifier", "path": "MagazineCapacity", "op": "mul", "value": 2 }
         \\  ]
         \\}
     ;
@@ -399,10 +400,13 @@ test "TuningConfig JSON validate -> renderCfg -> parseCfg roundtrip" {
     try std.testing.expectEqualStrings("U_MP18_Factory", reloaded.weapons[0].target);
     try std.testing.expectEqual(protocol.TuningApplyTo.human_only, reloaded.weapons[0].apply_to);
     try std.testing.expectApproxEqAbs(@as(f32, 3.0), reloaded.weapons[0].values[0], 0.0001);
-    try std.testing.expectEqual(@as(usize, 1), reloaded.fields.len);
+    try std.testing.expectEqual(@as(usize, 2), reloaded.fields.len);
     try std.testing.expectEqual(protocol.TuningRoot.bullet_entity_data, reloaded.fields[0].root_obj);
     try std.testing.expectEqual(protocol.TuningFieldOp.set, reloaded.fields[0].op);
     try std.testing.expectApproxEqAbs(@as(f64, 0.0), reloaded.fields[0].value, 0.0001);
+    try std.testing.expectEqual(protocol.TuningRoot.weapon_modifier, reloaded.fields[1].root_obj);
+    try std.testing.expectEqual(protocol.TuningFieldOp.mul, reloaded.fields[1].op);
+    try std.testing.expectApproxEqAbs(@as(f64, 2.0), reloaded.fields[1].value, 0.0001);
 
     // JSON serialization smoke test
     var aw: std.Io.Writer.Allocating = .init(arena);

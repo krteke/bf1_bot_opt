@@ -1,10 +1,14 @@
 <script lang="ts">
   import {
+    AlertTriangle,
+    CheckCircle2,
     Code2,
     Flame,
     Globe,
     Info,
+    Layers,
     Plus,
+    Radio,
     RotateCcw,
     Search,
     SlidersHorizontal,
@@ -21,6 +25,8 @@
     EBX_CHANNEL_MAP,
     EBX_CHANNELS,
     findManagedFieldRule,
+    formatEbxLivePreview,
+    formatLivePreview,
     isNearOne,
     resolveWeaponProfile,
     TUNING_ROOT_OBJS,
@@ -28,7 +34,7 @@
 
   const TUNING_TABS = ['weapons', 'global', 'fields'] as const;
   type TuningTab = (typeof TUNING_TABS)[number];
-  type PickerKind = 'exact' | 'elite' | 'family' | 'gadget';
+  type PickerKind = 'exact' | 'elite' | 'live' | 'family' | 'gadget';
 
   let activeTab = $state<TuningTab>(readEnumPref('bf1_tuning_tab', TUNING_TABS, 'weapons'));
   let pickerOpen = $state(false);
@@ -75,6 +81,7 @@
     { label: '子弹无下坠', target: '*', root_obj: 'BulletEntityData', path: 'Gravity', op: 'set', value: 0 },
     { label: '首枪后坐 ×0.2', target: '*', root_obj: 'GunSwayData', path: 'FirstShotRecoilMultiplier', op: 'mul', value: 0.2 },
     { label: 'Wex 喷火射程 ×2', target: 'U_FlameThrower', root_obj: 'BulletEntityData', path: 'TimeToLive', op: 'mul', value: 2 },
+    { label: '波顿副弹匣 ×2', target: 'U_WinchesterBurton_Wep_Trench', root_obj: 'WeaponModifier', path: 'MagazineCapacity', op: 'mul', value: 2 },
   ];
 
   const selectedWeapon = $derived.by(() => {
@@ -91,8 +98,9 @@
   const selectedInfo = $derived.by(() => {
     if (!selectedWeapon) return null;
     const info = store.lookupTarget(selectedWeapon.target);
-    const profile = resolveWeaponProfile(selectedWeapon.target, info.meta);
-    return { info, profile };
+    const live = store.lookupLiveWeapon(selectedWeapon.target);
+    const profile = resolveWeaponProfile(selectedWeapon.target, info.meta, live);
+    return { info, live, profile };
   });
 
   // Live telemetry status for tuning
@@ -141,14 +149,39 @@
   const pickerItems = $derived.by(() => {
     if (!store.catalog) return [];
     const q = pickerSearch.trim().toLowerCase();
-    const out: { id: string; name: string; group: string; badge: string }[] = [];
+    const out: { id: string; name: string; group: string; badge: string; isLive?: boolean }[] = [];
+
+    if (pickerKind === 'live') {
+      for (const lw of store.liveWeapons) {
+        const info = store.lookupTarget(lw.id);
+        const name = info.label || lw.id;
+        const p = resolveWeaponProfile(lw.id, info.meta, lw);
+        const groupParts = [lw.proj_type || '未知弹丸'];
+        if (lw.custom_type) groupParts.push(lw.custom_type);
+        if (lw.clone) groupParts.push('克隆槽位');
+        if (lw.caps.has_alt) groupParts.push('双模式');
+        const group = groupParts.join(' · ');
+        if (
+          !q ||
+          name.toLowerCase().includes(q) ||
+          lw.id.toLowerCase().includes(q) ||
+          lw.family.toLowerCase().includes(q) ||
+          lw.proj_type.toLowerCase().includes(q) ||
+          lw.custom_type.toLowerCase().includes(q)
+        ) {
+          out.push({ id: lw.id, name, group, badge: p.badge, isLive: true });
+        }
+      }
+      return out;
+    }
 
     if (pickerKind === 'family') {
       for (const g of store.catalog.weapon_families) {
         for (const it of g.items) {
           if (!q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q) || g.group.toLowerCase().includes(q)) {
-            const p = resolveWeaponProfile(it.id);
-            out.push({ id: it.id, name: it.name, group: `${g.group}（整枪系）`, badge: p.badge });
+            const lw = store.lookupLiveWeapon(it.id);
+            const p = resolveWeaponProfile(it.id, undefined, lw);
+            out.push({ id: it.id, name: it.name, group: `${g.group}（整枪系）`, badge: p.badge, isLive: Boolean(lw) });
           }
         }
       }
@@ -156,30 +189,34 @@
       for (const g of store.catalog.gadget_folders) {
         for (const it of g.items) {
           if (!q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q)) {
-            const p = resolveWeaponProfile(it.id);
-            out.push({ id: it.id, name: it.name, group: `${g.group}（整类）`, badge: p.badge });
+            const lw = store.lookupLiveWeapon(it.id);
+            const p = resolveWeaponProfile(it.id, undefined, lw);
+            out.push({ id: it.id, name: it.name, group: `${g.group}（整类）`, badge: p.badge, isLive: Boolean(lw) });
           }
         }
       }
       for (const it of store.catalog.gadgets) {
         if (!q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q) || it.group.toLowerCase().includes(q) || it.short.toLowerCase().includes(q)) {
-          const p = resolveWeaponProfile(it.id, it);
-          out.push({ id: it.id, name: it.name, group: it.group, badge: p.badge });
+          const lw = store.lookupLiveWeapon(it.id);
+          const p = resolveWeaponProfile(it.id, it, lw);
+          out.push({ id: it.id, name: it.name, group: it.group, badge: p.badge, isLive: Boolean(lw) });
         }
       }
     } else if (pickerKind === 'elite') {
       for (const it of store.catalog.weapons) {
         if (!it.group.startsWith('精英')) continue;
         if (!q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q) || it.group.toLowerCase().includes(q)) {
-          const p = resolveWeaponProfile(it.id, it);
-          out.push({ id: it.id, name: it.name, group: it.group, badge: p.badge });
+          const lw = store.lookupLiveWeapon(it.id);
+          const p = resolveWeaponProfile(it.id, it, lw);
+          out.push({ id: it.id, name: it.name, group: it.group, badge: p.badge, isLive: Boolean(lw) });
         }
       }
     } else {
       for (const it of store.catalog.weapons) {
         if (!q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q) || it.group.toLowerCase().includes(q) || it.short.toLowerCase().includes(q)) {
-          const p = resolveWeaponProfile(it.id, it);
-          out.push({ id: it.id, name: it.name, group: it.group, badge: p.badge });
+          const lw = store.lookupLiveWeapon(it.id);
+          const p = resolveWeaponProfile(it.id, it, lw);
+          out.push({ id: it.id, name: it.name, group: it.group, badge: p.badge, isLive: Boolean(lw) });
         }
       }
     }
@@ -428,10 +465,11 @@
                 />
               </div>
 
-              <div class="inline-flex p-0.5 rounded-md bg-[#0d1117] border border-white/8">
+              <div class="inline-flex p-0.5 rounded-md bg-[#0d1117] border border-white/8 flex-wrap">
                 {#each [
                   { id: 'exact', label: '精确武器' },
                   { id: 'elite', label: '精英专属' },
+                  { id: 'live', label: `本局已加载 (${store.liveWeapons.length})` },
                   { id: 'family', label: '武器家族' },
                   { id: 'gadget', label: '装备与手雷' },
                 ] as k (k.id)}
@@ -491,7 +529,12 @@
                   : 'bg-bf-elevated hover:bg-bf-hover border-bf-line/80'}"
               >
                 <div class="min-w-0">
-                  <div class="text-xs font-medium text-bf-text truncate">{item.name}</div>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-xs font-medium text-bf-text truncate">{item.name}</span>
+                    {#if item.isLive}
+                      <span class="w-1.5 h-1.5 rounded-full bg-bf-ok shrink-0" title="本局已加载"></span>
+                    {/if}
+                  </div>
                   <div class="flex items-center gap-1.5 mt-0.5">
                     <span class="text-[10px] font-mono text-bf-muted truncate">{item.id}</span>
                     <span class="text-[10px] px-1 rounded bg-white/6 text-bf-brass-bright shrink-0">{item.badge}</span>
@@ -513,7 +556,10 @@
       <!-- Master-Detail Workbench -->
       {#if tuning.weapons.length > 0 && selectedWeapon && selectedInfo}
         {const profile = $derived(selectedInfo.profile)}
+        {const liveWeapon = $derived(selectedInfo.live)}
         {const target = $derived(selectedWeapon.target)}
+        {const primarySpecials = $derived(profile.specialFields.filter((sf) => sf.group !== 'alt'))}
+        {const altSpecials = $derived(profile.specialFields.filter((sf) => sf.group === 'alt'))}
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           <!-- Left Master List -->
           <aside class="lg:col-span-4 xl:col-span-3 bf-card p-3 space-y-2">
@@ -532,7 +578,8 @@
               {#each tuning.weapons as w (w.target)}
                 {const active = $derived(w.target.toLowerCase() === target.toLowerCase())}
                 {const info = $derived(store.lookupTarget(w.target))}
-                {const wp = $derived(resolveWeaponProfile(w.target, info.meta))}
+                {const lw = $derived(store.lookupLiveWeapon(w.target))}
+                {const wp = $derived(resolveWeaponProfile(w.target, info.meta, lw))}
                 {const modCount = $derived(countModifiedWeaponChannels(w, tuning.fields))}
                 <button
                   type="button"
@@ -545,7 +592,12 @@
                     <span class="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-bf-brass"></span>
                   {/if}
                   <div class="flex items-center justify-between gap-2">
-                    <span class="text-xs font-semibold text-bf-text truncate">{info.label}</span>
+                    <span class="text-xs font-semibold text-bf-text truncate flex items-center gap-1.5">
+                      {#if lw}
+                        <span class="w-1.5 h-1.5 rounded-full bg-bf-ok shrink-0" title="本局已加载"></span>
+                      {/if}
+                      <span class="truncate">{info.label}</span>
+                    </span>
                     {#if modCount > 0}
                       <span class="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-bf-brass/20 text-bf-brass-bright border border-bf-brass/40 shrink-0">
                         {modCount} 项已改
@@ -574,6 +626,21 @@
                   <span class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-bf-brass/18 text-bf-brass-bright border border-bf-brass/40">
                     <Sparkles class="w-3 h-3" /> {profile.badge}
                   </span>
+                  {#if liveWeapon}
+                    <span class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-bf-ok/15 text-bf-ok border border-bf-ok/35">
+                      <CheckCircle2 class="w-3 h-3" /> 本局已加载
+                    </span>
+                    {#if liveWeapon.clone}
+                      <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-bf-info/15 text-bf-info border border-bf-info/30">
+                        克隆槽位
+                      </span>
+                    {/if}
+                    {#if liveWeapon.caps.has_alt}
+                      <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-bf-brass/15 text-bf-brass-bright border border-bf-brass/30">
+                        修饰器 ×{liveWeapon.mods}
+                      </span>
+                    {/if}
+                  {/if}
                 </div>
                 <p class="text-xs text-bf-muted mt-1">{profile.tagline}</p>
               </div>
@@ -603,6 +670,44 @@
               </div>
             </div>
 
+            <!-- Live Frostbite TypeInfo Introspection Strip -->
+            {#if liveWeapon}
+              <div class="bf-surface px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap text-[11px]">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="inline-flex items-center gap-1 text-bf-ok font-medium">
+                    <Radio class="w-3.5 h-3.5" /> 局内反射探针
+                  </span>
+                  {#if liveWeapon.proj_type}
+                    <code class="px-1.5 py-0.5 rounded bg-white/5 text-bf-text font-mono">{liveWeapon.proj_type}</code>
+                  {/if}
+                  {#if liveWeapon.custom_type}
+                    <code class="px-1.5 py-0.5 rounded bg-bf-brass/12 text-bf-brass-bright font-mono">{liveWeapon.custom_type}</code>
+                  {/if}
+                  {#if liveWeapon.alt_proj_type}
+                    <code class="px-1.5 py-0.5 rounded bg-bf-info/12 text-bf-info font-mono">副弹丸: {liveWeapon.alt_proj_type}</code>
+                  {/if}
+                </div>
+                <span class="font-mono text-bf-muted truncate max-w-md" title={liveWeapon.path}>{liveWeapon.path}</span>
+              </div>
+
+              {#if liveWeapon.shared_proj > 1 || liveWeapon.shared_expl > 1}
+                <div class="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-bf-warn/10 border border-bf-warn/35 text-xs text-[#ffd58a]">
+                  <AlertTriangle class="w-4 h-4 shrink-0 mt-0.5 text-bf-warn" />
+                  <span>
+                    共享资产提示：该武器与本局另外
+                    {#if liveWeapon.shared_proj > 1}
+                      <strong>{liveWeapon.shared_proj - 1}</strong> 把武器共用同一份弹丸数据（<code class="font-mono">{liveWeapon.proj_type || 'ProjectileEntityData'}</code>）
+                    {/if}
+                    {#if liveWeapon.shared_proj > 1 && liveWeapon.shared_expl > 1}、{/if}
+                    {#if liveWeapon.shared_expl > 1}
+                      <strong>{liveWeapon.shared_expl - 1}</strong> 把武器共用同一份爆炸数据
+                    {/if}
+                    ，修改弹道/抛射物类 EBX 字段会同步影响这些共享武器（伤害与爆炸倍率走独立钩子不受影响）。
+                  </span>
+                </div>
+              {/if}
+            {/if}
+
             {#if profile.notice}
               <div class="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-bf-info/10 border border-bf-info/30 text-xs text-[#b8dcff]">
                 <Info class="w-4 h-4 shrink-0 mt-0.5 text-bf-info" />
@@ -611,7 +716,7 @@
             {/if}
 
             <!-- Section A: Special Archetype Reflection Parameters (Featured at top for special weapons!) -->
-            {#if profile.specialFields.length > 0}
+            {#if primarySpecials.length > 0}
               <div class="space-y-3">
                 <div class="flex items-center justify-between gap-2">
                   <div class="flex items-center gap-1.5">
@@ -624,7 +729,7 @@
                 </div>
 
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {#each profile.specialFields as sf (sf.id)}
+                  {#each primarySpecials as sf (sf.id)}
                     {const existing = $derived(findManagedFieldRule(tuning.fields, target, sf))}
                     {#if sf.kind === 'bool_toggle'}
                       {const isOn = $derived(existing !== undefined && Math.abs(existing.value - (sf.onValue ?? 1)) < 1e-4)}
@@ -641,11 +746,18 @@
                         />
                       </div>
                     {:else}
+                      {const liveOrigVal = $derived(
+                        sf.liveOrigKey && liveWeapon
+                          ? (liveWeapon.orig[sf.liveOrigKey] as number | undefined)
+                          : undefined,
+                      )}
+                      {const curVal = $derived(existing ? existing.value : 1)}
                       <SliderNumber
                         label={sf.label}
                         hint={sf.hint}
                         desc={sf.desc}
-                        value={existing ? existing.value : 1}
+                        preview={formatLivePreview(liveOrigVal, curVal, sf.liveUnit, sf.liveRoundInt)}
+                        value={curVal}
                         min={sf.min ?? 0.1}
                         max={sf.max ?? 10}
                         sliderMax={sf.sliderMax ?? 4}
@@ -653,6 +765,45 @@
                         onchange={(v) => store.setManagedSpecialField(target, sf, v)}
                       />
                     {/if}
+                  {/each}
+                </div>
+              </div>
+            {/if}
+
+            <!-- Section A2: Dual-Mode / Secondary Magazine Modifiers (Phase B) -->
+            {#if altSpecials.length > 0}
+              <div class="space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5">
+                    <Layers class="w-4 h-4 text-bf-info" />
+                    <h4 class="text-xs font-semibold uppercase tracking-wider text-bf-info">
+                      副模式 / 第二弹匣独立调参（WeaponModifierData[] &amp; AltProjectileData）
+                    </h4>
+                  </div>
+                  <span class="text-[11px] text-bf-muted">主滑块已自动联动双模式，此处仅需按需单独微调</span>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {#each altSpecials as sf (sf.id)}
+                    {const existing = $derived(findManagedFieldRule(tuning.fields, target, sf))}
+                    {const liveOrigVal = $derived(
+                      sf.liveOrigKey && liveWeapon
+                        ? (liveWeapon.orig[sf.liveOrigKey] as number | undefined)
+                        : undefined,
+                    )}
+                    {const curVal = $derived(existing ? existing.value : 1)}
+                    <SliderNumber
+                      label={sf.label}
+                      hint={sf.hint}
+                      desc={sf.desc}
+                      preview={formatLivePreview(liveOrigVal, curVal, sf.liveUnit, sf.liveRoundInt)}
+                      value={curVal}
+                      min={sf.min ?? 0.1}
+                      max={sf.max ?? 10}
+                      sliderMax={sf.sliderMax ?? 4}
+                      step={sf.step ?? 0.1}
+                      onchange={(v) => store.setManagedSpecialField(target, sf, v)}
+                    />
                   {/each}
                 </div>
               </div>
@@ -684,37 +835,37 @@
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {#if profile.showDamage}
                     {#if selectedWeapon.apply_to === 'both'}
-                      <SliderNumber label="伤害倍率 (真人+人机)" value={selectedWeapon.dmg_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
+                      <SliderNumber label="伤害倍率 (真人+人机)" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_h * (tuning.global.damage_human || 1), '起始伤')} value={selectedWeapon.dmg_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
                     {:else if selectedWeapon.apply_to === 'human_only'}
-                      <SliderNumber label="仅真人伤害" value={selectedWeapon.dmg_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
+                      <SliderNumber label="仅真人伤害" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_h * (tuning.global.damage_human || 1), '起始伤')} value={selectedWeapon.dmg_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
                     {:else if selectedWeapon.apply_to === 'bot_only'}
-                      <SliderNumber label="仅人机伤害" value={selectedWeapon.dmg_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_b', v)} />
+                      <SliderNumber label="仅人机伤害" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_b * (tuning.global.damage_bot || 1), '起始伤')} value={selectedWeapon.dmg_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_b', v)} />
                     {:else}
-                      <SliderNumber label="真人伤害倍率" value={selectedWeapon.dmg_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
-                      <SliderNumber label="人机伤害倍率" value={selectedWeapon.dmg_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_b', v)} />
+                      <SliderNumber label="真人伤害倍率" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_h * (tuning.global.damage_human || 1), '起始伤')} value={selectedWeapon.dmg_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
+                      <SliderNumber label="人机伤害倍率" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_b * (tuning.global.damage_bot || 1), '起始伤')} value={selectedWeapon.dmg_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_b', v)} />
                     {/if}
                   {/if}
 
                   {#if profile.showBlast}
                     {#if selectedWeapon.apply_to === 'both'}
-                      <SliderNumber label="爆炸半径 (同步)" value={selectedWeapon.br_h} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
-                      <SliderNumber label="爆炸伤害 (同步)" value={selectedWeapon.bd_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
-                      <SliderNumber label="爆炸冲量 (同步)" value={selectedWeapon.bi_h} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
+                      <SliderNumber label="爆炸半径 (同步)" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_h * (tuning.global.blast_radius_human || 1), 'm')} value={selectedWeapon.br_h} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
+                      <SliderNumber label="爆炸伤害 (同步)" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_h * (tuning.global.blast_damage_human || 1))} value={selectedWeapon.bd_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
+                      <SliderNumber label="爆炸冲量 (同步)" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_h * (tuning.global.blast_impulse_human || 1))} value={selectedWeapon.bi_h} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
                     {:else if selectedWeapon.apply_to === 'human_only'}
-                      <SliderNumber label="仅真人爆炸半径" value={selectedWeapon.br_h} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
-                      <SliderNumber label="仅真人爆炸伤害" value={selectedWeapon.bd_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
-                      <SliderNumber label="仅真人爆炸冲量" value={selectedWeapon.bi_h} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
+                      <SliderNumber label="仅真人爆炸半径" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_h * (tuning.global.blast_radius_human || 1), 'm')} value={selectedWeapon.br_h} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
+                      <SliderNumber label="仅真人爆炸伤害" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_h * (tuning.global.blast_damage_human || 1))} value={selectedWeapon.bd_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
+                      <SliderNumber label="仅真人爆炸冲量" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_h * (tuning.global.blast_impulse_human || 1))} value={selectedWeapon.bi_h} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
                     {:else if selectedWeapon.apply_to === 'bot_only'}
-                      <SliderNumber label="仅人机爆炸半径" value={selectedWeapon.br_b} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_b', v)} />
-                      <SliderNumber label="仅人机爆炸伤害" value={selectedWeapon.bd_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_b', v)} />
-                      <SliderNumber label="仅人机爆炸冲量" value={selectedWeapon.bi_b} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_b', v)} />
+                      <SliderNumber label="仅人机爆炸半径" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_b * (tuning.global.blast_radius_bot || 1), 'm')} value={selectedWeapon.br_b} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_b', v)} />
+                      <SliderNumber label="仅人机爆炸伤害" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_b * (tuning.global.blast_damage_bot || 1))} value={selectedWeapon.bd_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_b', v)} />
+                      <SliderNumber label="仅人机爆炸冲量" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_b * (tuning.global.blast_impulse_bot || 1))} value={selectedWeapon.bi_b} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_b', v)} />
                     {:else}
-                      <SliderNumber label="真人爆炸半径" value={selectedWeapon.br_h} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
-                      <SliderNumber label="人机爆炸半径" value={selectedWeapon.br_b} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_b', v)} />
-                      <SliderNumber label="真人爆炸伤害" value={selectedWeapon.bd_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
-                      <SliderNumber label="人机爆炸伤害" value={selectedWeapon.bd_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_b', v)} />
-                      <SliderNumber label="真人爆炸冲量" value={selectedWeapon.bi_h} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
-                      <SliderNumber label="人机爆炸冲量" value={selectedWeapon.bi_b} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_b', v)} />
+                      <SliderNumber label="真人爆炸半径" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_h * (tuning.global.blast_radius_human || 1), 'm')} value={selectedWeapon.br_h} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
+                      <SliderNumber label="人机爆炸半径" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_b * (tuning.global.blast_radius_bot || 1), 'm')} value={selectedWeapon.br_b} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_b', v)} />
+                      <SliderNumber label="真人爆炸伤害" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_h * (tuning.global.blast_damage_human || 1))} value={selectedWeapon.bd_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
+                      <SliderNumber label="人机爆炸伤害" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_b * (tuning.global.blast_damage_bot || 1))} value={selectedWeapon.bd_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_b', v)} />
+                      <SliderNumber label="真人爆炸冲量" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_h * (tuning.global.blast_impulse_human || 1))} value={selectedWeapon.bi_h} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
+                      <SliderNumber label="人机爆炸冲量" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_b * (tuning.global.blast_impulse_bot || 1))} value={selectedWeapon.bi_b} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_b', v)} />
                     {/if}
                   {/if}
                 </div>
@@ -735,9 +886,11 @@
                   {#each profile.ebxKeys as k (k)}
                     {const spec = $derived(EBX_CHANNEL_MAP[k])}
                     {const custom = $derived(profile.ebxLabels?.[k])}
+                    {const effMult = $derived(selectedWeapon[k] * (tuning.global[spec.globalKey] || 1))}
                     <SliderNumber
                       label={custom?.label ?? spec.label}
                       hint={custom?.hint ?? spec.hint}
+                      preview={formatEbxLivePreview(k, liveWeapon?.orig, effMult)}
                       value={selectedWeapon[k]}
                       min={spec.min}
                       max={spec.max}
