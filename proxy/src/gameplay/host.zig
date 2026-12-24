@@ -154,6 +154,8 @@ fn a5Tick(manager: Addr) callconv(.c) void {
     if (context == 0 or manager != mem.spotPtr(context + 0x68) or
         mem.spotPtr(mem.repair_mod + mod_layout.active.host_base) != priority.t5_host) return;
     const now = w.GetTickCount64();
+    // Detect map/world transition BEFORE `tuning.poll` so stale weapon registrations never replay on the new map.
+    _ = rules.t5CheckWorldReset();
     if (elites.a5_player_enabled) elites.a5PlayerWorld(context, now);
     a5Settings(now);
     tuning.poll(now, false);

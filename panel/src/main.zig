@@ -45,10 +45,11 @@ const AppState = struct {
 
         self.mu.lockUncancelable(self.io);
         defer self.mu.unlock(self.io);
+        // Persist first so a state.json write failure never leaves memory switched ahead of disk.
+        try config_store.saveGameDir(arena, self.io, self.env_paths.state_file, resolved);
         const duped = try self.gpa.dupe(u8, resolved);
         self.gpa.free(self.game_dir);
         self.game_dir = duped;
-        try config_store.saveGameDir(arena, self.io, self.env_paths.state_file, resolved);
         return resolved;
     }
 
@@ -58,15 +59,13 @@ const AppState = struct {
         if (!dir_ok) {
             const def = schema.Config.defaults();
             const def_tuning = tuning_store.TuningConfig.defaults();
-            const names = try schema.loadDefaultNames(arena);
             try w.print("{{\"game_dir\":{f},\"health\":{{\"exists\":false,\"issues\":[\"请先选择《战地 1》游戏目录\"]}},\"config\":", .{
                 std.json.fmt(game_dir, .{}),
             });
             try def.writeJson(w);
             try w.writeAll(",\"tuning\":");
             try def_tuning.writeJson(w);
-            try w.print(",\"config_mtime\":0.0,\"map_list\":{{\"exists\":false,\"entries\":[],\"raw\":\"\"}},\"bot_names\":{f},\"backups\":[],\"launch\":null,\"local_ips\":{f}}}", .{
-                std.json.fmt(names, .{}),
+            try w.print(",\"config_mtime\":0.0,\"map_list\":{{\"exists\":false,\"entries\":[],\"raw\":\"\"}},\"bot_names\":[],\"bot_names_exists\":false,\"backups\":[],\"launch\":null,\"local_ips\":{f}}}", .{
                 std.json.fmt(ips, .{}),
             });
             return;
@@ -74,7 +73,7 @@ const AppState = struct {
 
         const loaded = try config_store.loadConfig(arena, self.io, game_dir);
         const loaded_tuning = tuning_store.load(arena, self.io, game_dir);
-        const names = try config_store.loadBotNames(arena, self.io, game_dir);
+        const loaded_names = try config_store.loadBotNames(arena, self.io, game_dir);
         const backups = try config_store.listBackups(arena, self.io, game_dir);
         const launch = try config_store.buildLaunchCommands(arena, self.io, self.env_paths.home, game_dir, &loaded.cfg, "", "", "");
 
@@ -86,8 +85,9 @@ const AppState = struct {
         try loaded_tuning.writeJson(w);
         try w.print(",\"config_mtime\":{d:.6},\"map_list\":", .{loaded.mtime});
         try config_store.writeMapListJson(arena, self.io, game_dir, w);
-        try w.print(",\"bot_names\":{f},\"backups\":{f},\"launch\":{f},\"local_ips\":{f}}}", .{
-            std.json.fmt(names, .{}),
+        try w.print(",\"bot_names\":{f},\"bot_names_exists\":{s},\"backups\":{f},\"launch\":{f},\"local_ips\":{f}}}", .{
+            std.json.fmt(loaded_names.names, .{}),
+            if (loaded_names.exists) "true" else "false",
             std.json.fmt(backups, .{}),
             std.json.fmt(launch, .{}),
             std.json.fmt(ips, .{}),
@@ -288,9 +288,13 @@ fn handleRequestInner(app: *AppState, arena: std.mem.Allocator, req: *std.http.S
                     break :blk config_store.fileMtimeSec(app.io, wp);
                 } else 0.0;
                 const panel = if (gd.len > 0) live_sync.readLivePanel(arena, app.io, gd) else live_sync.LivePanel{};
+                const session_live = panel.online or live_sync.hasActiveHostProcess(procs);
                 var aw: std.Io.Writer.Allocating = .init(arena);
                 const w = &aw.writer;
-                try w.print("{{\"processes\":{f},\"panel\":", .{std.json.fmt(procs, .{})});
+                try w.print("{{\"session_live\":{s},\"processes\":{f},\"panel\":", .{
+                    if (session_live) "true" else "false",
+                    std.json.fmt(procs, .{}),
+                });
                 try panel.writeJson(w);
                 try w.writeAll(",\"telemetry\":");
                 if (gd.len > 0) {
@@ -303,7 +307,10 @@ fn handleRequestInner(app: *AppState, arena: std.mem.Allocator, req: *std.http.S
                 return;
             } else if (std.mem.eql(u8, path, "/api/weapons/live")) {
                 const gd = try app.getGameDirCopy(arena);
-                const body = live_sync.readLiveWeaponsJson(arena, app.io, gd);
+                const procs = live_sync.scanRunningProcesses(arena, app.io);
+                const panel = if (gd.len > 0) live_sync.readLivePanel(arena, app.io, gd) else live_sync.LivePanel{};
+                const session_live = panel.online or live_sync.hasActiveHostProcess(procs);
+                const body = live_sync.readLiveWeaponsJson(arena, app.io, gd, session_live);
                 sendJson(req, .ok, body);
                 return;
             } else if (std.mem.eql(u8, path, "/api/logs")) {
@@ -375,50 +382,93 @@ fn handleRequestInner(app: *AppState, arena: std.mem.Allocator, req: *std.http.S
                     return;
                 },
                 .save => {
-                    const gd = try app.getGameDirCopy(arena);
-                    if (gd.len == 0) {
-                        err_msg.* = "请先选择游戏目录";
-                        return error.InvalidInput;
-                    }
-
-                    const cfg_val = obj.get("config") orelse std.json.Value{ .object = .empty };
-                    const new_cfg = try schema.validateConfig(arena, cfg_val, err_msg);
+                    const expected_gd = getStr(obj, "expected_game_dir");
+                    const has_config = obj.get("config") != null;
+                    const new_cfg: ?schema.Config = if (obj.get("config")) |cfg_val|
+                        try schema.validateConfig(arena, cfg_val, err_msg)
+                    else
+                        null;
                     var cleaned_names: ?[]const []const u8 = null;
                     if (obj.get("bot_names")) |bn_val| {
                         if (bn_val == .array) {
                             cleaned_names = try config_store.validateBotNames(arena, bn_val.array.items, err_msg);
                         }
                     }
+                    const clean_tuning: ?tuning_store.TuningConfig = if (obj.get("tuning")) |t_val|
+                        try tuning_store.validateFromJson(arena, t_val, err_msg)
+                    else
+                        null;
+
+                    if (!has_config and cleaned_names == null and clean_tuning == null) {
+                        err_msg.* = "没有需要保存的内容";
+                        return error.InvalidInput;
+                    }
 
                     var written: std.ArrayList([]const u8) = .empty;
                     var backup_id: ?[]const u8 = null;
                     var diffs: []const config_store.DiffItem = &.{};
+                    var gd: []const u8 = "";
                     {
                         app.mu.lockUncancelable(app.io);
                         defer app.mu.unlock(app.io);
-                        const old_loaded = try config_store.loadConfig(arena, app.io, gd);
-                        diffs = try config_store.computeDiff(arena, &old_loaded.cfg, &new_cfg);
-                        backup_id = try config_store.createBackup(arena, app.io, gd, "save");
-
-                        const rendered = try config_store.renderConfigTxt(arena, app.io, gd, &new_cfg);
-                        const cfg_path = try std.fs.path.join(arena, &.{ gd, "config.txt" });
-                        try config_store.atomicWriteBytes(arena, app.io, cfg_path, rendered);
-                        try written.append(arena, "config.txt");
-
-                        if (getBool(obj, "sync_map_list")) {
-                            if (try config_store.rewriteMapListMode(arena, app.io, gd, new_cfg.getMatch("Mode").?.str)) |ml| {
-                                const ml_path = try std.fs.path.join(arena, &.{ gd, "MapList.txt" });
-                                try config_store.atomicWriteBytes(arena, app.io, ml_path, ml);
-                                try written.append(arena, "MapList.txt");
-                            }
+                        gd = try arena.dupe(u8, app.game_dir);
+                        if (gd.len == 0) {
+                            err_msg.* = "请先选择游戏目录";
+                            return error.InvalidInput;
+                        }
+                        if (expected_gd.len > 0 and !std.mem.eql(u8, expected_gd, gd)) {
+                            err_msg.* = "游戏目录已在其他标签页切换，请先刷新后再保存以防写错目录";
+                            return error.InvalidInput;
                         }
 
+                        // Pre-validate and render ALL target files in memory BEFORE creating the backup or writing any file.
+                        var rendered_cfg: ?[]const u8 = null;
+                        var rendered_ml: ?[]const u8 = null;
+                        var rendered_names: ?[]const u8 = null;
+                        var rendered_tuning: ?[]const u8 = null;
+
+                        if (new_cfg) |cfg| {
+                            const old_loaded = try config_store.loadConfig(arena, app.io, gd);
+                            diffs = try config_store.computeDiff(arena, &old_loaded.cfg, &cfg);
+                            rendered_cfg = try config_store.renderConfigTxt(arena, app.io, gd, &cfg);
+                            if (getBool(obj, "sync_map_list")) {
+                                rendered_ml = try config_store.rewriteMapListMode(arena, app.io, gd, cfg.getMatch("Mode").?.str);
+                            }
+                        }
                         if (cleaned_names) |names| {
-                            const joined = try std.mem.join(arena, "\n", names);
-                            const content = try std.fmt.allocPrint(arena, "{s}\n", .{joined});
+                            if (names.len == 0) {
+                                rendered_names = "";
+                            } else {
+                                const joined = try std.mem.join(arena, "\n", names);
+                                rendered_names = try std.fmt.allocPrint(arena, "{s}\n", .{joined});
+                            }
+                        }
+                        if (clean_tuning) |t| {
+                            rendered_tuning = try t.renderCfg(arena);
+                        }
+
+                        const reason: []const u8 = if (rendered_cfg == null and rendered_names == null and rendered_tuning != null) "tuning" else "save";
+                        backup_id = try config_store.createBackup(arena, app.io, gd, reason);
+
+                        if (rendered_cfg) |bytes| {
+                            const cfg_path = try std.fs.path.join(arena, &.{ gd, "config.txt" });
+                            try config_store.atomicWriteBytes(arena, app.io, cfg_path, bytes);
+                            try written.append(arena, "config.txt");
+                        }
+                        if (rendered_ml) |bytes| {
+                            const ml_path = try std.fs.path.join(arena, &.{ gd, "MapList.txt" });
+                            try config_store.atomicWriteBytes(arena, app.io, ml_path, bytes);
+                            try written.append(arena, "MapList.txt");
+                        }
+                        if (rendered_names) |bytes| {
                             const n_path = try std.fs.path.join(arena, &.{ gd, "bf1bot_names.txt" });
-                            try config_store.atomicWriteBytes(arena, app.io, n_path, content);
+                            try config_store.atomicWriteBytes(arena, app.io, n_path, bytes);
                             try written.append(arena, "bf1bot_names.txt");
+                        }
+                        if (rendered_tuning) |bytes| {
+                            const t_path = try std.fs.path.join(arena, &.{ gd, protocol.TUNING_FILENAME });
+                            try config_store.atomicWriteBytes(arena, app.io, t_path, bytes);
+                            try written.append(arena, protocol.TUNING_FILENAME);
                         }
                     }
 
@@ -436,26 +486,37 @@ fn handleRequestInner(app: *AppState, arena: std.mem.Allocator, req: *std.http.S
                         std.json.fmt(written.items, .{}),
                     });
                     try config_store.writeDiffsJson(diffs, w);
-                    try w.print(",\"summary\":{{\"live\":{d},\"respawn\":{d},\"restart\":{d}}},\"state\":", .{
+                    try w.print(",\"summary\":{{\"live\":{d},\"respawn\":{d},\"restart\":{d}}}", .{
                         live_cnt, respawn_cnt, restart_cnt,
                     });
+                    if (clean_tuning) |t| {
+                        try w.writeAll(",\"tuning\":");
+                        try t.writeJson(w);
+                    }
+                    try w.writeAll(",\"state\":");
                     try app.writeStateJson(arena, gd, w);
                     try w.writeByte('}');
                     sendJson(req, .ok, aw.written());
                     return;
                 },
                 .tuning_save => {
-                    const gd = try app.getGameDirCopy(arena);
-                    if (gd.len == 0) {
-                        err_msg.* = "请先选择游戏目录";
-                        return error.InvalidInput;
-                    }
+                    const expected_gd = getStr(obj, "expected_game_dir");
                     const raw_val = obj.get("tuning") orelse std.json.Value{ .object = .empty };
                     const clean = try tuning_store.validateFromJson(arena, raw_val, err_msg);
                     var backup_id: ?[]const u8 = null;
+                    var gd: []const u8 = "";
                     {
                         app.mu.lockUncancelable(app.io);
                         defer app.mu.unlock(app.io);
+                        gd = try arena.dupe(u8, app.game_dir);
+                        if (gd.len == 0) {
+                            err_msg.* = "请先选择游戏目录";
+                            return error.InvalidInput;
+                        }
+                        if (expected_gd.len > 0 and !std.mem.eql(u8, expected_gd, gd)) {
+                            err_msg.* = "游戏目录已在其他标签页切换，请先刷新后再保存以防写错目录";
+                            return error.InvalidInput;
+                        }
                         backup_id = try config_store.createBackup(arena, app.io, gd, "tuning");
                         try tuning_store.save(arena, app.io, gd, &clean);
                     }
@@ -470,16 +531,22 @@ fn handleRequestInner(app: *AppState, arena: std.mem.Allocator, req: *std.http.S
                     return;
                 },
                 .tuning_reset => {
-                    const gd = try app.getGameDirCopy(arena);
-                    if (gd.len == 0) {
-                        err_msg.* = "请先选择游戏目录";
-                        return error.InvalidInput;
-                    }
+                    const expected_gd = getStr(obj, "expected_game_dir");
                     const def_tuning = tuning_store.TuningConfig.defaults();
                     var backup_id: ?[]const u8 = null;
+                    var gd: []const u8 = "";
                     {
                         app.mu.lockUncancelable(app.io);
                         defer app.mu.unlock(app.io);
+                        gd = try arena.dupe(u8, app.game_dir);
+                        if (gd.len == 0) {
+                            err_msg.* = "请先选择游戏目录";
+                            return error.InvalidInput;
+                        }
+                        if (expected_gd.len > 0 and !std.mem.eql(u8, expected_gd, gd)) {
+                            err_msg.* = "游戏目录已在其他标签页切换，请先刷新后再操作以防写错目录";
+                            return error.InvalidInput;
+                        }
                         backup_id = try config_store.createBackup(arena, app.io, gd, "tuning_reset");
                         try tuning_store.save(arena, app.io, gd, &def_tuning);
                     }
@@ -517,14 +584,20 @@ fn handleRequestInner(app: *AppState, arena: std.mem.Allocator, req: *std.http.S
                     return;
                 },
                 .rollback => {
-                    const gd = try app.getGameDirCopy(arena);
-                    if (gd.len == 0) {
-                        err_msg.* = "未设置游戏目录";
-                        return error.InvalidInput;
-                    }
+                    const expected_gd = getStr(obj, "expected_game_dir");
+                    var gd: []const u8 = "";
                     const restored = blk: {
                         app.mu.lockUncancelable(app.io);
                         defer app.mu.unlock(app.io);
+                        gd = try arena.dupe(u8, app.game_dir);
+                        if (gd.len == 0) {
+                            err_msg.* = "未设置游戏目录";
+                            return error.InvalidInput;
+                        }
+                        if (expected_gd.len > 0 and !std.mem.eql(u8, expected_gd, gd)) {
+                            err_msg.* = "游戏目录已在其他标签页切换，请先刷新后再回滚";
+                            return error.InvalidInput;
+                        }
                         break :blk try config_store.restoreBackup(arena, app.io, gd, getStr(obj, "backup_id"), err_msg);
                     };
                     var aw: std.Io.Writer.Allocating = .init(arena);

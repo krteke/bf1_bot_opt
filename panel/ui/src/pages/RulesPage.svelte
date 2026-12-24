@@ -301,7 +301,11 @@
             {/each}
             <div class="bf-surface px-3 py-2 text-xs text-bf-muted font-mono tabular-nums space-y-1">
               <div>当前代号数：<strong class="text-bf-text">{namesValidation.count}</strong> / 255</div>
-              {#if namesValidation.tooLong.length > 0}
+              {#if !store.diskState.bot_names_exists && namesValidation.count === 0}
+                <div class="text-bf-brass-bright font-sans">
+                  尚未创建 bf1bot_names.txt（留空时游戏内置英文随机名；点右上角可载入 64 个预设代号并保存生成文件）
+                </div>
+              {:else if namesValidation.tooLong.length > 0}
                 <div class="text-bf-danger">
                   有 {namesValidation.tooLong.length} 个超过 23 字节 UTF-8 上限：{namesValidation.tooLong[0]}
                 </div>

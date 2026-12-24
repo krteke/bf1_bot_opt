@@ -144,12 +144,20 @@ class PanelStore {
   processes = $state<RunningProcess[]>([]);
   livePanel = $state<LivePanelData>({ online: false });
   telemetry = $state<TelemetryData>({ has_log: false });
+  sessionLive = $state(false);
   liveWeapons = $state<LiveWeaponInfo[]>([]);
   liveWeaponsAvailable = $state(false);
   liveWeaponsSide = $state('');
+  liveWeaponsSessionLive = $state(false);
   externalModified = $state(false);
   lastKnownMtime = 0;
   private lastWeaponsLiveMtime = -1;
+
+  isLiveSession = $derived(
+    this.sessionLive ||
+      this.livePanel.online ||
+      this.processes.some((p) => p.role === 'server' || p.role === 'solo'),
+  );
 
   // Launch command options (persisted locally, never hardcoded)
   launchProtonPath = $state(readLocalStorage('bf1_launch_proton', ''));
@@ -352,11 +360,22 @@ class PanelStore {
     return undefined;
   }
 
+  targetsAlias(a: string, b: string): boolean {
+    const ta = a.trim().toLowerCase();
+    const tb = b.trim().toLowerCase();
+    if (!ta || !tb) return false;
+    if (ta === tb) return true;
+    if (ta === '*' || tb === '*') return false;
+    const stripU = (s: string) => (s.length > 2 && s.startsWith('u_') ? s.slice(2) : s);
+    return stripU(ta) === stripU(tb);
+  }
+
   async refreshLiveWeapons(): Promise<void> {
     try {
       const res = await api.liveWeapons();
       this.liveWeaponsAvailable = Boolean(res.available);
       this.liveWeaponsSide = res.side || '';
+      this.liveWeaponsSessionLive = Boolean(res.session_live);
       this.liveWeapons = res.weapons || [];
     } catch {
       // silent during polling
@@ -373,8 +392,8 @@ class PanelStore {
         state.tuning || { enabled: false, global: {} as TuningConfig['global'], weapons: [], fields: [] },
       );
       if (this.tuningDraft.weapons.length > 0) {
-        const matched = this.tuningDraft.weapons.find(
-          (w) => w.target.toLowerCase() === (this.selectedTuningTarget || '').toLowerCase(),
+        const matched = this.tuningDraft.weapons.find((w) =>
+          this.targetsAlias(w.target, this.selectedTuningTarget || ''),
         );
         this.selectedTuningTarget = matched ? matched.target : this.tuningDraft.weapons[0].target;
       } else {
@@ -384,6 +403,24 @@ class PanelStore {
     this.namesDraft = [...(state.bot_names || [])];
     this.lastKnownMtime = state.config_mtime || 0;
     this.externalModified = false;
+  }
+
+  private applyTuningBaseline(state: PanelStateResponse, replaceTuningDraft: boolean): void {
+    this.diskState = state;
+    this.lastKnownMtime = state.config_mtime || 0;
+    if (replaceTuningDraft) {
+      this.tuningDraft = deepClone(
+        state.tuning || { enabled: false, global: {} as TuningConfig['global'], weapons: [], fields: [] },
+      );
+      if (this.tuningDraft.weapons.length > 0) {
+        const matched = this.tuningDraft.weapons.find((w) =>
+          this.targetsAlias(w.target, this.selectedTuningTarget || ''),
+        );
+        this.selectedTuningTarget = matched ? matched.target : this.tuningDraft.weapons[0].target;
+      } else {
+        this.selectedTuningTarget = null;
+      }
+    }
   }
 
   async init(): Promise<void> {
@@ -420,6 +457,7 @@ class PanelStore {
       this.processes = data.processes || [];
       this.livePanel = data.panel || { online: false };
       this.telemetry = data.telemetry || { has_log: false };
+      this.sessionLive = Boolean(data.session_live);
       if (
         data.config_mtime &&
         this.lastKnownMtime &&
@@ -434,6 +472,7 @@ class PanelStore {
           void this.refreshLiveWeapons();
         } else {
           this.liveWeaponsAvailable = false;
+          this.liveWeaponsSessionLive = false;
           this.liveWeapons = [];
           this.liveWeaponsSide = '';
         }
@@ -478,53 +517,84 @@ class PanelStore {
   }
 
   async saveAll(): Promise<void> {
-    if (!this.configDraft || !this.tuningDraft || this.saving) return;
-    const needConfigSave = this.configDiffs.length > 0 || this.namesDirty;
+    if (!this.configDraft || !this.tuningDraft || !this.diskState || this.saving) return;
+    const needConfigSave = this.configDiffs.length > 0;
+    const needNamesSave = this.namesDirty;
     const needTuningSave = this.tuningDirty;
-    if (!needConfigSave && !needTuningSave) return;
+    if (!needConfigSave && !needNamesSave && !needTuningSave) return;
+
+    // Capture snapshots before awaiting network so edits made while saving are never overwritten.
+    const sentConfigSnap = needConfigSave ? JSON.stringify(this.configDraft) : null;
+    const sentNamesSnap = needNamesSave ? JSON.stringify(this.namesDraft) : null;
+    const sentTuningSnap = needTuningSave ? JSON.stringify(this.tuningDraft) : null;
+
+    const payload: {
+      config?: ConfigData;
+      sync_map_list?: boolean;
+      bot_names?: string[];
+      tuning?: TuningConfig;
+      expected_game_dir?: string;
+    } = {
+      expected_game_dir: this.diskState.game_dir,
+    };
+    if (needConfigSave) {
+      payload.config = deepClone(this.configDraft);
+      payload.sync_map_list = this.syncMapList;
+    }
+    if (needNamesSave) {
+      payload.bot_names = [...this.namesDraft];
+    }
+    if (needTuningSave) {
+      payload.tuning = deepClone(this.tuningDraft);
+    }
 
     this.saving = true;
     try {
-      const notes: string[] = [];
-      let latestState: PanelStateResponse | null = null;
+      const res = await api.saveConfig(payload);
+      // Update disk baseline, and only replace each draft if the user did not edit it further in-flight.
+      this.diskState = res.state;
+      this.lastKnownMtime = res.state.config_mtime || 0;
+      this.externalModified = false;
 
-      if (needConfigSave) {
-        const payload: {
-          config: ConfigData;
-          sync_map_list: boolean;
-          bot_names?: string[];
-        } = {
-          config: this.configDraft,
-          sync_map_list: this.syncMapList,
-        };
-        if (this.namesDirty) payload.bot_names = this.namesDraft;
-        const res = await api.saveConfig(payload);
-        latestState = res.state;
-        // Apply immediately while preserving tuningDraft so a subsequent tuning failure never leaves config stale
-        this.applyLoadedState(res.state, { keepTuningDraft: needTuningSave });
+      if (sentConfigSnap !== null && JSON.stringify(this.configDraft) === sentConfigSnap) {
+        this.configDraft = deepClone(res.state.config);
+      }
+      if (sentNamesSnap !== null && JSON.stringify(this.namesDraft) === sentNamesSnap) {
+        this.namesDraft = [...(res.state.bot_names || [])];
+      }
+      if (sentTuningSnap !== null && JSON.stringify(this.tuningDraft) === sentTuningSnap) {
+        this.tuningDraft = deepClone(
+          res.state.tuning || { enabled: false, global: {} as TuningConfig['global'], weapons: [], fields: [] },
+        );
+        if (this.tuningDraft.weapons.length > 0) {
+          const matched = this.tuningDraft.weapons.find((w) =>
+            this.targetsAlias(w.target, this.selectedTuningTarget || ''),
+          );
+          this.selectedTuningTarget = matched ? matched.target : this.tuningDraft.weapons[0].target;
+        } else {
+          this.selectedTuningTarget = null;
+        }
+      }
+
+      const notes: string[] = [];
+      if (res.written_files.length > 0) {
         const parts: string[] = [];
         if (res.summary.live) parts.push(`${res.summary.live} 项热生效`);
         if (res.summary.respawn) parts.push(`${res.summary.respawn} 项复活生效`);
         if (res.summary.restart) parts.push(`${res.summary.restart} 项需重启`);
         notes.push(
-          `配置已写入 ${res.written_files.join(', ')}` +
+          `已写入 ${res.written_files.join(', ')}` +
             (parts.length ? `（${parts.join(' · ')}）` : ''),
         );
       }
-
-      if (needTuningSave) {
-        const res = await api.saveTuning(this.tuningDraft);
-        latestState = res.state;
-        this.applyLoadedState(res.state);
+      if (res.tuning) {
         notes.push(
           res.tuning.enabled
-            ? '数值热改已写入 bf1bot_tuning.cfg（1 秒内双端热同步）'
-            : '数值配置已保存（总开关未启用，局内保持原版）',
+            ? '数值热改 1 秒内双端热同步'
+            : '数值总开关未启用（局内保持原版）',
         );
       }
-
-      if (!latestState) return;
-      this.notify(notes.join('；'), 'ok');
+      this.notify(notes.join('；') || '配置已保存', 'ok');
       setTimeout(() => void this.pollLive(), 400);
     } catch (err) {
       this.notify(err instanceof Error ? err.message : String(err), 'err');
@@ -534,10 +604,12 @@ class PanelStore {
   }
 
   async resetTuningToStock(): Promise<void> {
+    if (!this.diskState) return;
     try {
-      const res = await api.resetTuning();
-      this.applyLoadedState(res.state);
-      this.notify('已清空数值规则并触发双端无损还原原版数值', 'ok');
+      const res = await api.resetTuning(this.diskState.game_dir);
+      // Only reset tuning baseline & draft; preserve any unsaved configDraft / namesDraft changes!
+      this.applyTuningBaseline(res.state, true);
+      this.notify('已清空数值规则并触发双端无损还原原版数值（未保存的对局规则与代号已保留）', 'ok');
       setTimeout(() => void this.pollLive(), 400);
     } catch (err) {
       this.notify(err instanceof Error ? err.message : String(err), 'err');
@@ -559,12 +631,16 @@ class PanelStore {
       this.notify('请输入有效的武器 ID', 'err');
       return;
     }
-    const existing = this.tuningDraft.weapons.find(
-      (w) => w.target.toLowerCase() === clean.toLowerCase(),
-    );
+    const existing = this.tuningDraft.weapons.find((w) => this.targetsAlias(w.target, clean));
     if (existing) {
       this.selectedTuningTarget = existing.target;
       this.activePage = 'tuning';
+      if (existing.target.toLowerCase() !== clean.toLowerCase()) {
+        this.notify(
+          `已存在等价规则「${existing.target}」（DLL 忽略 U_ 前缀），已自动选中`,
+          'info',
+        );
+      }
       return;
     }
     if (this.tuningDraft.weapons.length >= 64) {

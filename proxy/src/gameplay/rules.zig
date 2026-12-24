@@ -730,7 +730,7 @@ var t5_losses: u32 = 0;
 var t5_report: u64 = 0;
 var world_next_poll: u64 = 0;
 
-pub fn t5UpdateWorld(manager: Addr, slots: Addr, count: u32, now: u64) void {
+pub fn t5CheckWorldReset() Addr {
     const world = mem.spotPtr(priority.t5_host + 0x39c62e8);
     if (world != t5_world) {
         t5_world = world;
@@ -776,6 +776,11 @@ pub fn t5UpdateWorld(manager: Addr, slots: Addr, count: u32, now: u64) void {
         world_next_poll = 0;
         t5_report = 0;
     }
+    return world;
+}
+
+pub fn t5UpdateWorld(manager: Addr, slots: Addr, count: u32, now: u64) void {
+    const world = t5CheckWorldReset();
 
     if (vehicles.claim_active) vehicles.observeClaimWorld(now, world, t5_epoch);
     if (now < world_next_poll or (!t5_global_driver and !t5_reporting and t5_grace == 0 and !priority.t5_fixed_yield and

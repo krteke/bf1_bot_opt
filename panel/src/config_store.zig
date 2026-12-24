@@ -551,7 +551,14 @@ fn parseIniBool(val: []const u8, default: bool) bool {
 fn parseIniInt(val: []const u8, default: i64) i64 {
     const t = std.mem.trim(u8, val, " \t\r\n");
     if (std.fmt.parseInt(i64, t, 10)) |n| return n else |_| {}
-    if (std.fmt.parseFloat(f64, t)) |f| return @intFromFloat(@round(f)) else |_| {}
+    if (std.fmt.parseFloat(f64, t)) |f| {
+        if (!std.math.isFinite(f)) return default;
+        const r = @round(f);
+        // Bound strictly inside exact f64-representable i64 range before float->int conversion
+        // so malformed inputs like `1e20`, `NaN`, or `Inf` never trigger safety-checked IB.
+        if (!std.math.isFinite(r) or r < -9007199254740992.0 or r > 9007199254740992.0) return default;
+        return @intFromFloat(r);
+    } else |_| {}
     return default;
 }
 
@@ -815,9 +822,15 @@ pub fn rewriteMapListMode(arena: std.mem.Allocator, io: std.Io, game_dir: []cons
     return try rewriteMapListModeFromText(arena, raw, mode);
 }
 
-pub fn loadBotNames(arena: std.mem.Allocator, io: std.Io, game_dir: []const u8) ![]const []const u8 {
+pub const LoadedBotNames = struct {
+    exists: bool,
+    names: []const []const u8,
+};
+
+pub fn loadBotNames(arena: std.mem.Allocator, io: std.Io, game_dir: []const u8) !LoadedBotNames {
     const path = try std.fs.path.join(arena, &.{ game_dir, "bf1bot_names.txt" });
-    const raw = live_sync.readFileAllocSafe(arena, io, path, 256 * 1024) orelse return try schema.loadDefaultNames(arena);
+    const raw = (try live_sync.readFileOptional(arena, io, path, 256 * 1024)) orelse
+        return .{ .exists = false, .names = &.{} };
     var data: []const u8 = raw;
     if (data.len >= 3 and data[0] == 0xEF and data[1] == 0xBB and data[2] == 0xBF) data = data[3..];
     var names: std.ArrayList([]const u8) = .empty;
@@ -826,7 +839,7 @@ pub fn loadBotNames(arena: std.mem.Allocator, io: std.Io, game_dir: []const u8) 
         const s = std.mem.trim(u8, ln, " \t\r");
         if (s.len > 0) try names.append(arena, s);
     }
-    return names.items;
+    return .{ .exists = true, .names = names.items };
 }
 
 pub fn validateBotNames(arena: std.mem.Allocator, arr: []const std.json.Value, err_out: *?[]const u8) ![]const []const u8 {
@@ -969,10 +982,27 @@ fn createBackupImpl(arena: std.mem.Allocator, io: std.Io, game_dir: []const u8, 
 
     const now_sec = std.Io.Clock.real.now(io).toSeconds();
     const stamp = try formatTimestampUtc(arena, now_sec);
-    const bid = try std.fmt.allocPrint(arena, "{s}_{s}", .{ stamp, reason });
     const root = try std.fs.path.join(arena, &.{ game_dir, BACKUP_DIR_NAME });
+    try std.Io.Dir.cwd().createDirPath(io, root);
+    var root_dir = try std.Io.Dir.openDirAbsolute(io, root, .{});
+    defer root_dir.close(io);
+
+    // Allocate a unique backup directory exclusively so same-second saves never overwrite each other
+    // and lexical reverse sorting preserves exact commit order.
+    var bid: []const u8 = "";
+    var created = false;
+    for (0..100) |seq| {
+        const candidate = try std.fmt.allocPrint(arena, "{s}_{d:0>2}_{s}", .{ stamp, seq, reason });
+        root_dir.createDir(io, candidate, .default_dir) catch |err| switch (err) {
+            error.PathAlreadyExists => continue,
+            else => return err,
+        };
+        bid = candidate;
+        created = true;
+        break;
+    }
+    if (!created) return error.PathAlreadyExists;
     const bdir = try std.fs.path.join(arena, &.{ root, bid });
-    try std.Io.Dir.cwd().createDirPath(io, bdir);
 
     for (names) |n| {
         const src = try std.fs.path.join(arena, &.{ game_dir, n });
@@ -1397,6 +1427,46 @@ test "restoreBackup reads and restores the 20th oldest backup before pruning" {
 
     const remaining = try listBackups(arena, io, game_dir);
     try std.testing.expect(remaining.len <= 20);
+}
+
+test "parseIniInt safely handles floats, overflow, NaN, and Inf without panicking" {
+    try std.testing.expectEqual(@as(i64, 64), parseIniInt("63.5", 10));
+    try std.testing.expectEqual(@as(i64, 10), parseIniInt("1e20", 10));
+    try std.testing.expectEqual(@as(i64, 10), parseIniInt("-1e20", 10));
+    try std.testing.expectEqual(@as(i64, 10), parseIniInt("NaN", 10));
+    try std.testing.expectEqual(@as(i64, 10), parseIniInt("Inf", 10));
+    try std.testing.expectEqual(@as(i64, 10), parseIniInt("-Inf", 10));
+    try std.testing.expectEqual(@as(i64, 42), parseIniInt(" 42 ", 10));
+}
+
+test "createBackup preserves both snapshots on same-second saves and loadBotNames reports missing file" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const game_dir = try tmp.dir.realPathFileAlloc(io, ".", arena);
+
+    // Missing bf1bot_names.txt must report exists=false and empty slice (not built-in defaults).
+    const missing_names = try loadBotNames(arena, io, game_dir);
+    try std.testing.expect(!missing_names.exists);
+    try std.testing.expectEqual(@as(usize, 0), missing_names.names.len);
+
+    const live_cfg = try std.fs.path.join(arena, &.{ game_dir, "config.txt" });
+    try atomicWriteBytes(arena, io, live_cfg, "[Match]\nMode=Conquest0\n");
+    const bid1 = (try createBackup(arena, io, game_dir, "save")) orelse return error.TestUnexpectedNull;
+
+    try atomicWriteBytes(arena, io, live_cfg, "[Match]\nMode=Rush0\n");
+    const bid2 = (try createBackup(arena, io, game_dir, "save")) orelse return error.TestUnexpectedNull;
+
+    try std.testing.expect(!std.mem.eql(u8, bid1, bid2));
+    const list = try listBackups(arena, io, game_dir);
+    try std.testing.expectEqual(@as(usize, 2), list.len);
+    // Reverse lexical order must put the newer commit first even within the same second.
+    try std.testing.expectEqualStrings(bid2, list[0].id);
+    try std.testing.expectEqualStrings(bid1, list[1].id);
 }
 
 test "saveUserPreset rejects slug collision between distinct preset names" {

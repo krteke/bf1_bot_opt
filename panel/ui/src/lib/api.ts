@@ -49,25 +49,27 @@ export const api = {
     }),
 
   saveConfig: (payload: {
-    config: ConfigData;
-    sync_map_list: boolean;
+    config?: ConfigData;
+    sync_map_list?: boolean;
     bot_names?: string[];
+    tuning?: TuningConfig;
+    expected_game_dir?: string;
   }) =>
     request<SaveResponse>('/api/save', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  saveTuning: (tuning: TuningConfig) =>
+  saveTuning: (tuning: TuningConfig, expected_game_dir?: string) =>
     request<TuningSaveResponse>('/api/tuning/save', {
       method: 'POST',
-      body: JSON.stringify({ tuning }),
+      body: JSON.stringify({ tuning, expected_game_dir }),
     }),
 
-  resetTuning: () =>
+  resetTuning: (expected_game_dir?: string) =>
     request<TuningSaveResponse>('/api/tuning/reset', {
       method: 'POST',
-      body: '{}',
+      body: JSON.stringify({ expected_game_dir }),
     }),
 
   liveAction: (slot: number, ticket: number, action: number) =>
@@ -76,10 +78,10 @@ export const api = {
       body: JSON.stringify({ slot, ticket, action }),
     }),
 
-  rollback: (backup_id: string) =>
+  rollback: (backup_id: string, expected_game_dir?: string) =>
     request<{ ok: boolean; restored: string[]; state: PanelStateResponse }>('/api/rollback', {
       method: 'POST',
-      body: JSON.stringify({ backup_id }),
+      body: JSON.stringify({ backup_id, expected_game_dir }),
     }),
 
   savePreset: (name: string, description: string, config: ConfigData) =>

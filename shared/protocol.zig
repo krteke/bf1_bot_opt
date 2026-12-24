@@ -335,6 +335,41 @@ pub const TUNING_CHANNELS = [_]TuningFloatRange{
     .{ .global_key = "drag_mult", .weapon_key = "drag", .min = 0.0, .max = 100000.0 },
 };
 
+pub const TUNING_WEAPON_COLS: usize = 3 + TUNING_CHANNELS.len;
+
+/// Canonical boolean flag parser shared by `dinput8.dll` and `bf1-panel`.
+/// Accepts `true`/`yes`/`on` (case-insensitive), `false`/`no`/`off`, and base-10 integers (non-zero = true).
+pub fn parseBoolFlag(raw: []const u8, default: bool) bool {
+    const t = std.mem.trim(u8, raw, " \t\r\n");
+    if (t.len == 0) return default;
+    if (std.ascii.eqlIgnoreCase(t, "true") or
+        std.ascii.eqlIgnoreCase(t, "yes") or
+        std.ascii.eqlIgnoreCase(t, "on")) return true;
+    if (std.ascii.eqlIgnoreCase(t, "false") or
+        std.ascii.eqlIgnoreCase(t, "no") or
+        std.ascii.eqlIgnoreCase(t, "off")) return false;
+    if (std.fmt.parseInt(i64, t, 10)) |n| return n != 0 else |_| {}
+    return default;
+}
+
+/// Strips a leading `"U_"` (case-insensitive) for weapon variant alias comparison.
+/// Leaves wildcards (`"*"`) and short names untouched.
+pub fn stripWeaponPrefix(s: []const u8) []const u8 {
+    if (s.len > 2 and std.ascii.startsWithIgnoreCase(s, "U_")) return s[2..];
+    return s;
+}
+
+/// Returns true when two tuning targets resolve to the same weapon variant in the DLL
+/// (case-insensitive, ignoring an optional `"U_"` prefix).
+pub fn tuningTargetsAlias(a: []const u8, b: []const u8) bool {
+    const ta = std.mem.trim(u8, a, " \t\r\n");
+    const tb = std.mem.trim(u8, b, " \t\r\n");
+    if (ta.len == 0 or tb.len == 0) return false;
+    if (std.ascii.eqlIgnoreCase(ta, tb)) return true;
+    if (std.mem.eql(u8, ta, "*") or std.mem.eql(u8, tb, "*")) return false;
+    return std.ascii.eqlIgnoreCase(stripWeaponPrefix(ta), stripWeaponPrefix(tb));
+}
+
 pub inline fn nearOne(v: f32) bool {
     return @abs(v - 1.0) < 1e-4;
 }
@@ -399,4 +434,20 @@ test "protocol invariants" {
     try std.testing.expect(isValidFieldPath("FireLogic.RateOfFire"));
     try std.testing.expect(!isValidFieldPath("FireLogic..RateOfFire"));
     try std.testing.expect(!isValidFieldPath(".Leading"));
+
+    try std.testing.expect(parseBoolFlag("true", false));
+    try std.testing.expect(parseBoolFlag("YES", false));
+    try std.testing.expect(parseBoolFlag("on", false));
+    try std.testing.expect(parseBoolFlag("1", false));
+    try std.testing.expect(parseBoolFlag("2", false));
+    try std.testing.expect(!parseBoolFlag("false", true));
+    try std.testing.expect(!parseBoolFlag("0", true));
+    try std.testing.expect(!parseBoolFlag("off", true));
+    try std.testing.expectEqual(true, parseBoolFlag("bogus", true));
+
+    try std.testing.expect(tuningTargetsAlias("U_MP18_Factory", "MP18_Factory"));
+    try std.testing.expect(tuningTargetsAlias("mp18_factory", "u_mp18_factory"));
+    try std.testing.expect(!tuningTargetsAlias("MP18", "U_MP18_Factory"));
+    try std.testing.expect(!tuningTargetsAlias("*", "U_MP18_Factory"));
+    try std.testing.expect(tuningTargetsAlias("*", "*"));
 }

@@ -208,11 +208,14 @@ var live_json_buf: [256 * 1024]u8 = undefined;
 var live_export_dirty: bool = false;
 var live_export_next_ms: u64 = 0;
 var tuning_mtime: w.FILETIME = .{};
+var tuning_file_present: bool = false;
 var tuning_next_poll: u64 = 0;
 var tuning_initialized: bool = false;
 var tuning_cfg: TuningConfig = std.mem.zeroes(TuningConfig);
 var weapon_reg: [MAX_REG]WeaponReg = @splat(.{});
 var weapon_reg_count: usize = 0;
+var client_host_base: Addr = 0;
+var client_last_level: Addr = 0;
 
 // Double-buffered lock-free rule map for hot hooks (RCU style, kept in .bss).
 var rule_maps: [2]RuleMap = .{ .{}, .{} };
@@ -325,7 +328,7 @@ pub fn parseTuningConfig(raw_in: []const u8) TuningConfig {
                 cols[nc] = col;
                 nc += 1;
             }
-            if (nc < 20 or cols[1].len == 0) continue;
+            if (nc < protocol.TUNING_WEAPON_COLS or cols[1].len == 0) continue;
             var rule: WeaponRule = .{
                 .combat = .{},
                 .ebx = .{},
@@ -370,7 +373,7 @@ pub fn parseTuningConfig(raw_in: []const u8) TuningConfig {
         const k = std.mem.trim(u8, line[0..eq], " \t");
         const v = std.mem.trim(u8, line[eq + 1 ..], " \t");
         if (std.ascii.eqlIgnoreCase(k, "enabled")) {
-            out.enabled = (std.fmt.parseInt(i32, v, 10) catch 0) != 0;
+            out.enabled = protocol.parseBoolFlag(v, false);
         } else if (std.ascii.startsWithIgnoreCase(k, "global.")) {
             const gk = k[7..];
             for (protocol.TUNING_CHANNELS, 0..) |ch, idx| {
@@ -693,7 +696,13 @@ fn reapplyAllLocked() void {
     );
 }
 
-fn readTuningFile(path: [*:0]const w.WCHAR) TuningConfig {
+const TuningReadResult = union(enum) {
+    loaded: TuningConfig,
+    missing,
+    io_error,
+};
+
+fn readTuningFile(path: [*:0]const w.WCHAR) TuningReadResult {
     const h = w.CreateFileW(
         path,
         w.GENERIC_READ,
@@ -703,18 +712,23 @@ fn readTuningFile(path: [*:0]const w.WCHAR) TuningConfig {
         w.FILE_ATTRIBUTE_NORMAL,
         null,
     );
-    if (h == w.INVALID_HANDLE_VALUE) return .{};
+    if (h == w.INVALID_HANDLE_VALUE) {
+        const err = w.GetLastError();
+        if (err == w.ERROR_FILE_NOT_FOUND or err == w.ERROR_PATH_NOT_FOUND) return .missing;
+        return .io_error;
+    }
     defer _ = w.CloseHandle(h);
 
     var fsize: i64 = 0;
-    if (w.GetFileSizeEx(h, &fsize) == 0 or fsize <= 0) return .{};
+    if (w.GetFileSizeEx(h, &fsize) == 0) return .io_error;
+    if (fsize <= 0) return .{ .loaded = .{} };
     const map_len: usize = @intCast(@min(fsize, 512 * 1024));
-    const mapping = w.CreateFileMappingW(h, null, w.PAGE_READONLY, 0, 0, null) orelse return .{};
+    const mapping = w.CreateFileMappingW(h, null, w.PAGE_READONLY, 0, 0, null) orelse return .io_error;
     defer _ = w.CloseHandle(mapping);
-    const view = w.MapViewOfFile(mapping, w.FILE_MAP_READ, 0, 0, map_len) orelse return .{};
+    const view = w.MapViewOfFile(mapping, w.FILE_MAP_READ, 0, 0, map_len) orelse return .io_error;
     defer _ = w.UnmapViewOfFile(view);
     const slice: []const u8 = @as([*]const u8, @ptrCast(view))[0..map_len];
-    return parseTuningConfig(slice);
+    return .{ .loaded = parseTuningConfig(slice) };
 }
 
 pub fn init(host: Addr) void {
@@ -859,13 +873,17 @@ pub fn formatLiveWeaponsJson(
     j.str(side);
     j.raw(",\"updated_ms\":");
     j.uint(now_ms);
-    j.raw(",\"count\":");
-    j.uint(regs.len);
     j.raw(",\"weapons\":[");
 
+    var exported_count: usize = 0;
+    var truncated = false;
     for (regs, 0..) |*reg, idx| {
-        if (j.pos + 1024 > j.buf.len) break;
+        if (j.pos + 1024 > j.buf.len) {
+            truncated = true;
+            break;
+        }
         if (idx != 0) j.byte(',');
+        exported_count += 1;
 
         // Count how many registered weapons share the same projectile or explosion DataContainer.
         var shared_proj: u32 = 0;
@@ -1067,7 +1085,12 @@ pub fn formatLiveWeaponsJson(
         j.raw("}}");
     }
 
-    j.raw("]}");
+    j.raw("],\"count\":");
+    j.uint(exported_count);
+    j.raw(",\"truncated\":");
+    j.boolean(truncated);
+    j.byte('}');
+    if (j.overflow) return &.{};
     return j.buf[0..j.pos];
 }
 
@@ -1107,6 +1130,42 @@ fn flushLiveWeaponsExport(now: u64, force: bool) void {
     }
 }
 
+inline fn currentClientLevel() Addr {
+    const host = @atomicLoad(Addr, &client_host_base, .acquire);
+    if (host == 0) return 0;
+    const ctx = mem.spotPtr(host + 0x37f4758);
+    return if (ctx != 0) mem.spotPtr(ctx + 0x30) else 0;
+}
+
+/// Synchronizes client-side world generation under `tuning_lock` (exclusive).
+/// Ensures that whether `clientWeaponCreated` or `clientSyncThread` observes a map change first,
+/// the old map's snapshots are cleared BEFORE any new-map weapon registers its stock values.
+fn syncClientWorldLocked() ?Addr {
+    if (!state.alpha_client) return null;
+    const level = currentClientLevel();
+    if (level == @atomicLoad(Addr, &client_last_level, .acquire)) return null;
+    @atomicStore(Addr, &client_last_level, level, .release);
+    reflect.snapshots.resetWorld();
+    weapon_reg_count = 0;
+    tuning_applied_count = 0;
+    rebuildRuleMapLocked();
+    return level;
+}
+
+fn checkClientWorldChange() void {
+    if (!tuning_initialized or !state.alpha_client) return;
+    if (currentClientLevel() == @atomicLoad(Addr, &client_last_level, .acquire)) return;
+    var changed_level: ?Addr = null;
+    {
+        w.AcquireSRWLockExclusive(&tuning_lock);
+        defer w.ReleaseSRWLockExclusive(&tuning_lock);
+        changed_level = syncClientWorldLocked();
+    }
+    if (changed_level) |lvl| {
+        log.plog("test5 tuning client world_reset level=0x{x}", .{lvl});
+    }
+}
+
 pub fn poll(now: u64, force: bool) void {
     if (!tuning_initialized or tuning_path[0] == 0) return;
     if (!force and now < tuning_next_poll) return;
@@ -1114,16 +1173,48 @@ pub fn poll(now: u64, force: bool) void {
 
     var attr: w.WIN32_FILE_ATTRIBUTE_DATA = .{};
     var cur_ft: w.FILETIME = .{};
+    var exists = false;
     if (w.GetFileAttributesExW(@ptrCast(&tuning_path), w.GetFileExInfoStandard, &attr) != 0) {
         cur_ft = attr.ftLastWriteTime;
+        exists = true;
+    } else {
+        const err = w.GetLastError();
+        if (err != w.ERROR_FILE_NOT_FOUND and err != w.ERROR_PATH_NOT_FOUND) {
+            // Transient I/O error: keep last good config & mtime so next poll retries.
+            flushLiveWeaponsExport(now, force);
+            return;
+        }
     }
-    if (force or w.CompareFileTime(&cur_ft, &tuning_mtime) != 0) {
-        const next_cfg = readTuningFile(@ptrCast(&tuning_path));
+
+    const changed = force or (exists != tuning_file_present) or (exists and w.CompareFileTime(&cur_ft, &tuning_mtime) != 0);
+    if (changed) {
+        var next_cfg: TuningConfig = .{};
+        var next_present = exists;
+        if (exists) {
+            switch (readTuningFile(@ptrCast(&tuning_path))) {
+                .loaded => |cfg| next_cfg = cfg,
+                .missing => {
+                    next_present = false;
+                    cur_ft = .{};
+                },
+                .io_error => {
+                    // Transient read error: keep current config and retry on next poll.
+                    flushLiveWeaponsExport(now, force);
+                    return;
+                },
+            }
+        }
+        var client_reset_lvl: ?Addr = null;
         w.AcquireSRWLockExclusive(&tuning_lock);
+        client_reset_lvl = syncClientWorldLocked();
         tuning_mtime = cur_ft;
+        tuning_file_present = next_present;
         tuning_cfg = next_cfg;
         reapplyAllLocked();
         w.ReleaseSRWLockExclusive(&tuning_lock);
+        if (client_reset_lvl) |lvl| {
+            log.plog("test5 tuning client world_reset level=0x{x}", .{lvl});
+        }
         @atomicStore(bool, &live_export_dirty, true, .release);
     }
 
@@ -1228,6 +1319,28 @@ pub fn registerWeapon(path_opt: ?[]const u8, unlock_asset: Addr, sw_data: Addr, 
 
 pub fn registerWeaponSlot(path_opt: ?[]const u8, unlock_asset: Addr, sw_data: Addr, wfd_in: Addr, is_clone_slot: bool) void {
     if (!tuning_initialized or (wfd_in == 0 and sw_data == 0 and unlock_asset == 0)) return;
+
+    // Fast path: check deduplication BEFORE issuing ReadProcessMemory calls for sub-objects or weapon names.
+    const client_world_same = !state.alpha_client or
+        currentClientLevel() == @atomicLoad(Addr, &client_last_level, .acquire);
+    if (client_world_same and (wfd_in != 0 or sw_data != 0)) {
+        w.AcquireSRWLockShared(&tuning_lock);
+        for (weapon_reg[0..weapon_reg_count]) |*e| {
+            if ((wfd_in != 0 and e.wfd == wfd_in) or (sw_data != 0 and e.sw_data == sw_data)) {
+                const needs_enrich = (unlock_asset != 0 and e.unlock_asset == 0) or
+                    (sw_data != 0 and (e.sw_data == 0 or !e.sub_scanned)) or
+                    (wfd_in != 0 and e.wfd == 0) or
+                    (is_clone_slot and !e.is_clone_slot);
+                if (!needs_enrich) {
+                    w.ReleaseSRWLockShared(&tuning_lock);
+                    return;
+                }
+                break;
+            }
+        }
+        w.ReleaseSRWLockShared(&tuning_lock);
+    }
+
     const wfd: Addr = if (wfd_in != 0) wfd_in else if (sw_data != 0) mem.spotPtr(sw_data + 0x90) else 0;
     const ffd: Addr = if (wfd != 0) mem.spotPtr(wfd + 0x10) else 0;
     const sway: Addr = if (wfd != 0) mem.spotPtr(wfd + 0x38) else 0;
@@ -1253,65 +1366,56 @@ pub fn registerWeaponSlot(path_opt: ?[]const u8, unlock_asset: Addr, sw_data: Ad
     const path_slice = resolved orelse return;
     if (path_slice.len == 0) return;
 
-    // Quick shared-lock check to skip already-registered identical weapons with minimal contention.
-    w.AcquireSRWLockShared(&tuning_lock);
-    for (weapon_reg[0..weapon_reg_count]) |*e| {
-        if ((wfd != 0 and e.wfd == wfd) or (sw_data != 0 and e.sw_data == sw_data)) {
-            const needs_enrich = (unlock_asset != 0 and e.unlock_asset == 0) or
-                (sw_data != 0 and (e.sw_data == 0 or !e.sub_scanned)) or
-                (wfd != 0 and e.wfd == 0) or
-                (expl != 0 and e.expl == 0);
-            if (!needs_enrich) {
-                w.ReleaseSRWLockShared(&tuning_lock);
-                return;
+    var client_reset_lvl: ?Addr = null;
+    {
+        w.AcquireSRWLockExclusive(&tuning_lock);
+        defer w.ReleaseSRWLockExclusive(&tuning_lock);
+
+        client_reset_lvl = syncClientWorldLocked();
+
+        var slot: ?*WeaponReg = null;
+        var is_new = false;
+        for (weapon_reg[0..weapon_reg_count]) |*e| {
+            if ((wfd != 0 and e.wfd == wfd) or (sw_data != 0 and e.sw_data == sw_data)) {
+                slot = e;
+                break;
             }
-            break;
         }
-    }
-    w.ReleaseSRWLockShared(&tuning_lock);
-
-    w.AcquireSRWLockExclusive(&tuning_lock);
-    defer w.ReleaseSRWLockExclusive(&tuning_lock);
-
-    var slot: ?*WeaponReg = null;
-    var is_new = false;
-    for (weapon_reg[0..weapon_reg_count]) |*e| {
-        if ((wfd != 0 and e.wfd == wfd) or (sw_data != 0 and e.sw_data == sw_data)) {
-            slot = e;
-            break;
+        if (slot == null) {
+            if (weapon_reg_count >= MAX_REG) return;
+            slot = &weapon_reg[weapon_reg_count];
+            slot.?.* = .{};
+            weapon_reg_count += 1;
+            is_new = true;
         }
-    }
-    if (slot == null) {
-        if (weapon_reg_count >= MAX_REG) return;
-        slot = &weapon_reg[weapon_reg_count];
-        slot.?.* = .{};
-        weapon_reg_count += 1;
-        is_new = true;
-    }
-    const target = slot.?;
-    if (is_new or (target.unlock_asset == 0 and unlock_asset != 0)) {
-        target.path.set(path_slice);
-        const parts = splitWeaponPath(target.path.slice());
-        target.leaf.set(parts.leaf);
-        target.family.set(parts.family);
-    }
-    if (unlock_asset != 0) target.unlock_asset = unlock_asset;
-    if (sw_data != 0) target.sw_data = sw_data;
-    if (wfd != 0) target.wfd = wfd;
-    if (ffd != 0) target.ffd = ffd;
-    if (sway != 0) target.sway = sway;
-    if (proj != 0) target.proj = proj;
-    if (expl != 0) target.expl = expl;
-    if (is_clone_slot) target.is_clone_slot = true;
+        const target = slot.?;
+        if (is_new or (target.unlock_asset == 0 and unlock_asset != 0)) {
+            target.path.set(path_slice);
+            const parts = splitWeaponPath(target.path.slice());
+            target.leaf.set(parts.leaf);
+            target.family.set(parts.family);
+        }
+        if (unlock_asset != 0) target.unlock_asset = unlock_asset;
+        if (sw_data != 0) target.sw_data = sw_data;
+        if (wfd != 0) target.wfd = wfd;
+        if (ffd != 0) target.ffd = ffd;
+        if (sway != 0) target.sway = sway;
+        if (proj != 0) target.proj = proj;
+        if (expl != 0) target.expl = expl;
+        if (is_clone_slot) target.is_clone_slot = true;
 
-    discoverWeaponSubObjects(target);
+        discoverWeaponSubObjects(target);
 
-    if (tuning_cfg.enabled) {
-        tuning_applied_count += applyWeaponEbxLocked(&tuning_cfg, target);
-        rebuildRuleMapLocked();
+        if (tuning_cfg.enabled) {
+            tuning_applied_count += applyWeaponEbxLocked(&tuning_cfg, target);
+            rebuildRuleMapLocked();
+        }
+        if (state.alpha_server) publishShm();
+        @atomicStore(bool, &live_export_dirty, true, .release);
     }
-    if (state.alpha_server) publishShm();
-    @atomicStore(bool, &live_export_dirty, true, .release);
+    if (client_reset_lvl) |lvl| {
+        log.plog("test5 tuning client world_reset level=0x{x}", .{lvl});
+    }
 }
 
 // ---- Hot-Path Helpers (Zero ReadProcessMemory, Zero SRWLOCK, Zero String Compares) ----
@@ -1455,13 +1559,12 @@ pub fn installClientWeaponHook(host: Addr) bool {
 
 /// Lightweight sync thread for `UseDedicatedServer=1` local client (`ALPHA_CLIENT`).
 /// Watches `bf1bot_panel.shm::tuning_version`, `bf1bot_tuning.cfg` mtime, and `ClientGameContext->level`.
-fn clientSyncThread(arg: ?*anyopaque) callconv(.winapi) w.DWORD {
-    const host: Addr = @intFromPtr(arg);
-    var last_level: Addr = 0;
+fn clientSyncThread(_: ?*anyopaque) callconv(.winapi) w.DWORD {
     var last_shm_ver: i32 = -1;
     var panel_view: ?*const shm.T5Panel = null;
 
     log.plog("alpha5 client tuning sync active", .{});
+    checkClientWorldChange();
     poll(w.GetTickCount64(), true);
 
     while (true) {
@@ -1489,14 +1592,8 @@ fn clientSyncThread(arg: ?*anyopaque) callconv(.winapi) w.DWORD {
             }
         }
 
-        // Detect client map change via ClientGameContext (host + 0x37f4758) -> level (+0x30).
-        const ctx = mem.spotPtr(host + 0x37f4758);
-        const level = if (ctx != 0) mem.spotPtr(ctx + 0x30) else 0;
-        if (level != last_level) {
-            last_level = level;
-            worldReset();
-            log.plog("test5 tuning client world_reset level=0x{x}", .{level});
-        }
+        // Synchronize client map change (coordinated with `clientWeaponCreated` via `client_last_level`).
+        checkClientWorldChange();
 
         var force = false;
         if (panel_view) |p| {
@@ -1515,8 +1612,10 @@ fn clientSyncThread(arg: ?*anyopaque) callconv(.winapi) w.DWORD {
 
 pub fn clientStart(host: Addr) void {
     init(host);
+    @atomicStore(Addr, &client_host_base, host, .release);
+    @atomicStore(Addr, &client_last_level, currentClientLevel(), .release);
     const hooked = installClientWeaponHook(host);
-    const th = w.CreateThread(null, 0, clientSyncThread, @ptrFromInt(host), 0, null);
+    const th = w.CreateThread(null, 0, clientSyncThread, null, 0, null);
     if (th) |h| _ = w.CloseHandle(h);
     log.plog("alpha5 client tuning ready weapon_hook={d} sync_thread={d}", .{
         @intFromBool(hooked),
@@ -1626,4 +1725,26 @@ test "formatLiveWeaponsJson emits valid JSON with shared asset counts and modifi
     try std.testing.expect(arr[0].object.get("caps").?.object.get("has_impact_flame").?.bool);
     try std.testing.expect(arr[1].object.get("caps").?.object.get("has_alt").?.bool);
     try std.testing.expectEqual(@as(i64, 2), arr[1].object.get("mods").?.integer);
+    try std.testing.expect(!root.get("truncated").?.bool);
+
+    // Shared boolean semantics with panel (`enabled=true` and `enabled=2`).
+    try std.testing.expect(parseTuningConfig("enabled=true\n").enabled);
+    try std.testing.expect(parseTuningConfig("enabled=2\n").enabled);
+    try std.testing.expect(!parseTuningConfig("enabled=false\n").enabled);
+
+    // Small buffer truncation: count matches actual exported array length and JSON remains valid.
+    var small_buf: [1400]u8 = undefined;
+    const trunc_str = formatLiveWeaponsJson(&small_buf, "server", 42000, &regs, false);
+    const trunc_parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, trunc_str, .{});
+    defer trunc_parsed.deinit();
+    const troot = trunc_parsed.value.object;
+    try std.testing.expect(troot.get("truncated").?.bool);
+    try std.testing.expectEqual(
+        @as(i64, @intCast(troot.get("weapons").?.array.items.len)),
+        troot.get("count").?.integer,
+    );
+
+    // Tiny overflow buffer returns empty slice instead of broken JSON.
+    var tiny_buf: [32]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), formatLiveWeaponsJson(&tiny_buf, "server", 1, &regs, false).len);
 }

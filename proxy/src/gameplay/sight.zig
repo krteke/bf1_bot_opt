@@ -210,6 +210,8 @@ pub fn inventory(player: Addr, body: Addr, bot: i32) void {
     var max_slots: u32 = count;
     if (bot >= 0 and max_slots < 8) max_slots = 8;
     if (max_slots > 16) max_slots = 16;
+    var seen_weapons: [16]Addr = @splat(0);
+    var seen_count: usize = 0;
     for (0..max_slots) |slot_usize| {
         const slot: u32 = @intCast(slot_usize);
         var asset: Addr = if (slot < count) mem.spotPtr(bounds[0] + slot_usize * 0x60 + 8) else 0;
@@ -222,6 +224,10 @@ pub fn inventory(player: Addr, body: Addr, bot: i32) void {
         if (tuning.isInitialized() and asset != 0) {
             const weapon = a5Weapon(body, slot);
             if (weapon != 0) {
+                if (seen_count < seen_weapons.len) {
+                    seen_weapons[seen_count] = weapon;
+                    seen_count += 1;
+                }
                 const sw_data = mem.spotPtr(weapon + 0x30);
                 const firing = mem.spotPtr(mem.spotPtr(weapon + 0x288) + 0x2F0);
                 const wfd: Addr = if (firing != 0 and mem.spotPtr(firing) == priority.t5_host + 0x2dfbcc8)
@@ -233,8 +239,9 @@ pub fn inventory(player: Addr, body: Addr, bot: i32) void {
         }
     }
 
-    // Scan all live ServerSoldierWeapon slots in ServerSoldierWeaponsComponent+0x7C0 (up to 64)
-    // so AddCloneWeaponToSlot / dual-slot / asset-less weapons are also registered into tuning.
+    // Scan remaining live ServerSoldierWeapon slots in ServerSoldierWeaponsComponent+0x7C0 (up to 64)
+    // so AddCloneWeaponToSlot / dual-slot / asset-less weapons are also registered without re-reading
+    // weapons already handled in pass 1.
     if (tuning.isInitialized()) {
         const component = mem.spotPtr(body + 0x8E0);
         var wbounds: [2]Addr = .{ 0, 0 };
@@ -246,7 +253,16 @@ pub fn inventory(player: Addr, body: Addr, bot: i32) void {
             const wcount: usize = (wbounds[1] - wbounds[0]) / 8;
             for (0..wcount) |slot_usize| {
                 const weapon = mem.spotPtr(wbounds[0] + slot_usize * 8);
-                if (weapon == 0 or mem.spotPtr(weapon) != priority.t5_host + 0x2c6e6b8) continue;
+                if (weapon == 0) continue;
+                var already_seen = false;
+                for (seen_weapons[0..seen_count]) |sw| {
+                    if (sw == weapon) {
+                        already_seen = true;
+                        break;
+                    }
+                }
+                if (already_seen) continue;
+                if (mem.spotPtr(weapon) != priority.t5_host + 0x2c6e6b8) continue;
                 const sw_data = mem.spotPtr(weapon + 0x30);
                 if (sw_data == 0) continue;
                 const firing = mem.spotPtr(mem.spotPtr(weapon + 0x288) + 0x2F0);

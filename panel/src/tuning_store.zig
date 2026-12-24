@@ -198,6 +198,16 @@ pub fn validateFromJson(arena: std.mem.Allocator, raw: std.json.Value, err_out: 
                     err_out.* = try std.fmt.allocPrint(arena, "非法武器目标 ID: '{s}'", .{target});
                     return error.InvalidInput;
                 }
+                for (list.items) |prev| {
+                    if (protocol.tuningTargetsAlias(prev.target, target)) {
+                        err_out.* = try std.fmt.allocPrint(
+                            arena,
+                            "存在等价的重复武器规则: '{s}' 与 '{s}'（DLL 匹配变体会忽略 U_ 前缀）",
+                            .{ prev.target, target },
+                        );
+                        return error.InvalidInput;
+                    }
+                }
                 const apply_str = std.mem.trim(u8, jsonGetStr(item.object, "apply_to"), " \t\r\n");
                 var row: WeaponRule = .{
                     .target = try arena.dupe(u8, target),
@@ -285,7 +295,7 @@ pub fn parseCfg(arena: std.mem.Allocator, raw_in: []const u8) !TuningConfig {
                 cols[nc] = col;
                 nc += 1;
             }
-            if (nc < 20 or !protocol.isValidTuningTarget(cols[1])) continue;
+            if (nc < protocol.TUNING_WEAPON_COLS or !protocol.isValidTuningTarget(cols[1])) continue;
             var row: WeaponRule = .{
                 .target = try arena.dupe(u8, cols[1]),
                 .apply_to = protocol.TuningApplyTo.parse(cols[2]),
@@ -326,10 +336,7 @@ pub fn parseCfg(arena: std.mem.Allocator, raw_in: []const u8) !TuningConfig {
         const k = std.mem.trim(u8, line[0..eq], " \t");
         const v = std.mem.trim(u8, line[eq + 1 ..], " \t");
         if (std.ascii.eqlIgnoreCase(k, "enabled")) {
-            out.enabled = std.ascii.eqlIgnoreCase(v, "true") or
-                std.ascii.eqlIgnoreCase(v, "yes") or
-                std.ascii.eqlIgnoreCase(v, "on") or
-                std.mem.eql(u8, v, "1");
+            out.enabled = protocol.parseBoolFlag(v, false);
         } else if (std.ascii.startsWithIgnoreCase(k, "global.")) {
             const gk = k[7..];
             for (protocol.TUNING_CHANNELS, 0..) |ch, i| {
@@ -430,4 +437,23 @@ test "validateFromJson rejects invalid weapon target and field path" {
     err_msg = null;
     try std.testing.expectError(error.InvalidInput, validateFromJson(arena, bad_path, &err_msg));
     try std.testing.expect(err_msg != null);
+
+    // Reject duplicate U_-prefixed aliases so no rule is silently shadowed in the DLL.
+    const dup_alias = try std.json.parseFromSliceLeaky(
+        std.json.Value,
+        arena,
+        "{\"weapons\":[{\"target\":\"U_MP18_Factory\"},{\"target\":\"MP18_Factory\"}]}",
+        .{},
+    );
+    err_msg = null;
+    try std.testing.expectError(error.InvalidInput, validateFromJson(arena, dup_alias, &err_msg));
+    try std.testing.expect(err_msg != null);
+
+    // Confirm panel parser agrees with DLL on enabled=true and enabled=2.
+    const t_true = try parseCfg(arena, "enabled=true\n");
+    try std.testing.expect(t_true.enabled);
+    const t_two = try parseCfg(arena, "enabled=2\n");
+    try std.testing.expect(t_two.enabled);
+    const t_false = try parseCfg(arena, "enabled=false\n");
+    try std.testing.expect(!t_false.enabled);
 }

@@ -236,6 +236,7 @@ export interface PanelStateResponse {
   config_mtime: number;
   map_list: { exists: boolean; entries: string[]; raw: string };
   bot_names: string[];
+  bot_names_exists: boolean;
   backups: BackupInfo[];
   launch: LaunchCommands | null;
   local_ips: string[];
@@ -387,6 +388,8 @@ export interface LiveWeaponInfo {
 
 export interface LiveWeaponsResponse {
   available: boolean;
+  session_live?: boolean;
+  truncated?: boolean;
   version?: number;
   side?: string;
   updated_ms?: number;
@@ -395,6 +398,7 @@ export interface LiveWeaponsResponse {
 }
 
 export interface LiveResponse {
+  session_live?: boolean;
   processes: RunningProcess[];
   panel: LivePanelData;
   telemetry: TelemetryData;
@@ -417,6 +421,7 @@ export interface SaveResponse {
   written_files: string[];
   diffs: DiffItem[];
   summary: { live: number; respawn: number; restart: number };
+  tuning?: TuningConfig;
   state: PanelStateResponse;
 }
 

@@ -529,7 +529,12 @@ pub const TelemetryCache = struct {
             try setOptStr(self.gpa, &self.version, std.mem.trim(u8, ln[idx + "test5 AI start ".len ..], " \t"));
             return;
         }
-        if (std.mem.find(u8, ln, "Alpha v0.5") != null and std.mem.find(u8, ln, "verified") != null) {
+        // Only reset host telemetry when a real gameplay host (`server` or `solo` non-bootstrap) starts.
+        // Never let LAN client or bootstrap `verified` lines wipe active dedicated-server telemetry.
+        const is_host_start =
+            (std.mem.find(u8, ln, "Alpha server ") != null and std.mem.find(u8, ln, "stage=server") != null) or
+            (std.mem.find(u8, ln, "Alpha solo ") != null and std.mem.find(u8, ln, "stage=client") != null);
+        if (is_host_start) {
             self.resetTest5Session();
             return;
         }
@@ -561,7 +566,13 @@ pub const TelemetryCache = struct {
         } else if (std.mem.find(u8, ln, "test5 perf roster ")) |idx| {
             try self.perf.replaceFromText(self.gpa, ln[idx + "test5 perf roster ".len ..]);
         } else if (std.mem.find(u8, ln, "test5 tuning ")) |idx| {
-            try self.tuning.replaceFromText(self.gpa, ln[idx + "test5 tuning ".len ..]);
+            const rest = ln[idx + "test5 tuning ".len ..];
+            // In dual-launch mode, ignore LAN client tuning sync lines if we already track a server session.
+            const is_client_line = std.mem.find(u8, rest, "side=client") != null;
+            const has_server_side = if (self.tuning.map.get("side")) |sv| std.mem.eql(u8, sv, "server") else false;
+            if (!(is_client_line and has_server_side)) {
+                try self.tuning.replaceFromText(self.gpa, rest);
+            }
         }
     }
 
@@ -855,8 +866,15 @@ pub fn listLocalIpv4(arena: std.mem.Allocator, io: std.Io) []const []const u8 {
     return ips.items;
 }
 
-pub fn readLiveWeaponsJson(arena: std.mem.Allocator, io: std.Io, game_dir: []const u8) []const u8 {
-    const empty_resp = "{\"available\":false,\"count\":0,\"weapons\":[]}";
+pub fn hasActiveHostProcess(procs: []const ProcInfo) bool {
+    for (procs) |p| {
+        if (std.mem.eql(u8, p.role, "server") or std.mem.eql(u8, p.role, "solo")) return true;
+    }
+    return false;
+}
+
+pub fn readLiveWeaponsJson(arena: std.mem.Allocator, io: std.Io, game_dir: []const u8, session_live: bool) []const u8 {
+    const empty_resp = "{\"available\":false,\"session_live\":false,\"count\":0,\"weapons\":[]}";
     if (game_dir.len == 0) return empty_resp;
     const p = std.fs.path.join(arena, &.{ game_dir, protocol.WEAPONS_LIVE_FILENAME }) catch return empty_resp;
     const raw = readFileAllocSafe(arena, io, p, 512 * 1024) orelse return empty_resp;
@@ -865,7 +883,9 @@ pub fn readLiveWeaponsJson(arena: std.mem.Allocator, io: std.Io, game_dir: []con
     // Validate JSON well-formedness so a partial/corrupt file never breaks the frontend parser.
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, trimmed, .{}) catch return empty_resp;
     if (parsed != .object) return empty_resp;
-    return trimmed;
+    // Inject `session_live` into the validated top-level object so callers distinguish live vs last-match cache.
+    const suffix = if (session_live) ",\"session_live\":true}" else ",\"session_live\":false}";
+    return std.fmt.allocPrint(arena, "{s}{s}", .{ trimmed[0 .. trimmed.len - 1], suffix }) catch trimmed;
 }
 
 pub fn readFileAllocSafe(arena: std.mem.Allocator, io: std.Io, abs_path: []const u8, max_bytes: usize) ?[]u8 {
@@ -918,4 +938,41 @@ test "classifyProcessCmdline distinguishes solo -Server.OutgoingFrequency from d
 
     // Unrelated executable returns null.
     try std.testing.expect(classifyProcessCmdline(arena, "/usr/bin/bash\x00-server\x00") == null);
+}
+
+test "TelemetryCache does not let dual-launch client verified lines wipe dedicated server telemetry" {
+    var cache = TelemetryCache.init(std.testing.allocator);
+    defer {
+        cache.resetTest5All();
+        cache.resetProxyAll();
+        cache.test5_carry.deinit(std.testing.allocator);
+        cache.proxy_carries[0].deinit(std.testing.allocator);
+        cache.proxy_carries[1].deinit(std.testing.allocator);
+        cache.hooks.map.deinit(std.testing.allocator);
+        cache.rules.map.deinit(std.testing.allocator);
+        cache.combat.map.deinit(std.testing.allocator);
+        cache.sight.map.deinit(std.testing.allocator);
+        cache.cavalry.map.deinit(std.testing.allocator);
+        cache.loadout.map.deinit(std.testing.allocator);
+        cache.perf.map.deinit(std.testing.allocator);
+        cache.tuning.map.deinit(std.testing.allocator);
+        cache.elite_recent.deinit(std.testing.allocator);
+        cache.team_switches.deinit(std.testing.allocator);
+        cache.lx_eat.deinit(std.testing.allocator);
+    }
+
+    try cache.processTest5Line("[12:00:00.000 pid=100] Alpha server v0.5.1 stage=server");
+    try cache.processTest5Line("[12:00:00.010 pid=100] Alpha v0.5.1 server verified");
+    try cache.processTest5Line("[12:00:01.000 pid=100] alpha5 host roster=1 loadout=1");
+    try cache.processTest5Line("[12:00:01.100 pid=100] test5 tuning side=server ver=2 enabled=1 weapons=12");
+
+    // Local dual-launch bootstrap + client join must NOT wipe server hooks or server tuning telemetry.
+    try cache.processTest5Line("[12:00:05.000 pid=200] Alpha solo v0.5.1 stage=bootstrap");
+    try cache.processTest5Line("[12:00:05.010 pid=200] Alpha v0.5.1 solo verified");
+    try cache.processTest5Line("[12:00:06.000 pid=201] Alpha v0.5.1 LAN client stage=2");
+    try cache.processTest5Line("[12:00:06.010 pid=201] Alpha v0.5.1 client verified");
+    try cache.processTest5Line("[12:00:06.500 pid=201] test5 tuning side=client ver=2 enabled=1 weapons=3");
+
+    try std.testing.expectEqual(@as(usize, 2), cache.hooks.map.count());
+    try std.testing.expectEqualStrings("server", cache.tuning.map.get("side").?);
 }

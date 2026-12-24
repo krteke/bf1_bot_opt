@@ -89,7 +89,7 @@
       danger: true,
       onConfirm: async () => {
         try {
-          const res = await api.rollback(backupId);
+          const res = await api.rollback(backupId, store.diskState?.game_dir);
           store.applyLoadedState(res.state);
           store.notify(`已成功回滚：${res.restored.join(', ')}`, 'ok');
           void loadPreview();
