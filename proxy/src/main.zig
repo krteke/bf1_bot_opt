@@ -12,6 +12,7 @@ const state = @import("gameplay/state.zig");
 const elites = @import("gameplay/elites.zig");
 const server = @import("gameplay/server.zig");
 const host_mod = @import("gameplay/host.zig");
+const tuning = @import("gameplay/tuning.zig");
 
 /// Minimal DLL-safe panic handler: writes to OutputDebugStringA and opportunistically to
 /// bf1bot_patch.log without touching stderr or risking Loader Lock / SRWLOCK deadlock.
@@ -246,6 +247,9 @@ fn initMod() void {
                 w.GetPrivateProfileIntW(w.L("OfflineAI"), w.L("ElitePlayers"), 1, @ptrCast(&state.g_configpath)) == 1;
             if (players and state.alpha_phase != .server and !elites.a5PlayerStart(host_base, true, false)) {
                 log.plog("alpha5 player_elite stage=unavailable client layout or installation failed", .{});
+            }
+            if (state.alpha_phase == .game) {
+                tuning.clientStart(host_base);
             }
             return;
         }

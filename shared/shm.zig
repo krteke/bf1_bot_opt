@@ -59,6 +59,14 @@ pub inline fn storeFence() void {
     }
 }
 
+pub const TuningSnapshot = struct {
+    version: i32 = 0,
+    flags: u32 = 0,
+    applied: u32 = 0,
+    snapshots: u32 = 0,
+    weapons: u32 = 0,
+};
+
 pub const PanelSnapshot = struct {
     tick: u32,
     flags: u32,
@@ -66,6 +74,7 @@ pub const PanelSnapshot = struct {
     server_pid: u32,
     unix_ms: i64,
     slots: [MAX_SLOTS]Slot,
+    tuning: TuningSnapshot = .{},
 };
 
 pub const SlotSnapshot = struct {
@@ -86,6 +95,11 @@ pub const T5Panel = extern struct {
     player_elites: u32 = 0,
     server_pid: u32 = 0,
     unix_ms: i64 = 0,
+    tuning_version: i32 = 0,
+    tuning_flags: u32 = 0,
+    tuning_applied: u32 = 0,
+    tuning_snapshots: u32 = 0,
+    tuning_weapons: u32 = 0,
 
     pub fn beginWrite(self: *T5Panel) void {
         _ = @atomicRmw(i32, &self.sequence, .Add, 1, .acq_rel);
@@ -109,6 +123,14 @@ pub const T5Panel = extern struct {
         @atomicStore(u32, &self.slots[idx].state, st, .monotonic);
     }
 
+    pub fn publishTuning(self: *T5Panel, version: i32, flags: u32, applied: u32, snapshots: u32, weapons: u32) void {
+        @atomicStore(u32, &self.tuning_flags, flags, .monotonic);
+        @atomicStore(u32, &self.tuning_applied, applied, .monotonic);
+        @atomicStore(u32, &self.tuning_snapshots, snapshots, .monotonic);
+        @atomicStore(u32, &self.tuning_weapons, weapons, .monotonic);
+        @atomicStore(i32, &self.tuning_version, version, .release);
+    }
+
     /// Single non-blocking seqlock read attempt of the entire panel.
     /// Returns `null` if a write is in progress (odd sequence), torn (seq changed), or signature mismatches.
     pub fn tryReadSnapshot(self: *const T5Panel) ?PanelSnapshot {
@@ -123,6 +145,13 @@ pub const T5Panel = extern struct {
             .server_pid = @atomicLoad(u32, &self.server_pid, .monotonic),
             .unix_ms = @atomicLoad(i64, &self.unix_ms, .monotonic),
             .slots = undefined,
+            .tuning = .{
+                .version = @atomicLoad(i32, &self.tuning_version, .acquire),
+                .flags = @atomicLoad(u32, &self.tuning_flags, .monotonic),
+                .applied = @atomicLoad(u32, &self.tuning_applied, .monotonic),
+                .snapshots = @atomicLoad(u32, &self.tuning_snapshots, .monotonic),
+                .weapons = @atomicLoad(u32, &self.tuning_weapons, .monotonic),
+            },
         };
         for (&self.slots, 0..) |*src, i| {
             snap.slots[i] = .{
@@ -195,6 +224,11 @@ comptime {
     if (@offsetOf(T5Panel, "player_elites") != 0x818) @compileError("player_elites offset mismatch");
     if (@offsetOf(T5Panel, "server_pid") != 0x81C) @compileError("server_pid offset mismatch");
     if (@offsetOf(T5Panel, "unix_ms") != 0x820) @compileError("unix_ms offset mismatch");
+    if (@offsetOf(T5Panel, "tuning_version") != 0x828) @compileError("tuning_version offset mismatch");
+    if (@offsetOf(T5Panel, "tuning_flags") != 0x82C) @compileError("tuning_flags offset mismatch");
+    if (@offsetOf(T5Panel, "tuning_applied") != 0x830) @compileError("tuning_applied offset mismatch");
+    if (@offsetOf(T5Panel, "tuning_snapshots") != 0x834) @compileError("tuning_snapshots offset mismatch");
+    if (@offsetOf(T5Panel, "tuning_weapons") != 0x838) @compileError("tuning_weapons offset mismatch");
     if (@sizeOf(T5Panel) > SHM_SIZE) @compileError("T5Panel exceeds 4096 bytes");
 }
 
@@ -232,4 +266,12 @@ test "T5Panel seqlock rejects odd write window and reads consistent snapshot" {
     const slot_snap = panel.tryReadSlot(7) orelse return error.TestUnexpectedNull;
     try std.testing.expectEqual(SHM_SIGNATURE, slot_snap.signature);
     try std.testing.expectEqual(@as(u32, 1234), slot_snap.slot.ticket);
+
+    panel.publishTuning(5, 0b111, 42, 64, 18);
+    const snap2 = panel.tryReadSnapshot() orelse return error.TestUnexpectedNull;
+    try std.testing.expectEqual(@as(i32, 5), snap2.tuning.version);
+    try std.testing.expectEqual(@as(u32, 0b111), snap2.tuning.flags);
+    try std.testing.expectEqual(@as(u32, 42), snap2.tuning.applied);
+    try std.testing.expectEqual(@as(u32, 64), snap2.tuning.snapshots);
+    try std.testing.expectEqual(@as(u32, 18), snap2.tuning.weapons);
 }

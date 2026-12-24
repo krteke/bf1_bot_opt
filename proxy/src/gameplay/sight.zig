@@ -10,6 +10,7 @@ const priority = @import("priority.zig");
 const loadout = @import("loadout.zig");
 const rules = @import("rules.zig");
 const cavalry = @import("cavalry.zig");
+const tuning = @import("tuning.zig");
 const Addr = mem.Addr;
 
 pub var sight_reaction_ms: u32 = 0;
@@ -29,6 +30,7 @@ pub var sight_live_until: u64 = 0;
 
 pub var a5_position: *const fn (Addr, *state.SpotVec) callconv(.c) u8 = undefined;
 pub var a5_held: *const fn (Addr) callconv(.c) Addr = undefined;
+pub var a5_held_opt: ?*const fn (Addr) callconv(.c) Addr = null;
 pub var a5_read_action: *const fn (Addr, u32) callconv(.c) f32 = undefined;
 pub var a5_write_axis: *const fn (Addr, u32, f32) callconv(.c) void = undefined;
 pub var a5_write_button: *const fn (Addr, u32, u8) callconv(.c) void = undefined;
@@ -205,17 +207,35 @@ pub fn inventory(player: Addr, body: Addr, bot: i32) void {
     {
         count = @intCast((bounds[1] - bounds[0]) / 0x60);
     }
-    const slots = [_]u32{ 6, 2, 5 };
-    for (slots) |slot| {
-        var asset: Addr = if (slot < count) mem.spotPtr(bounds[0] + @as(usize, slot) * 0x60 + 8) else 0;
-        if (asset == 0 and bot >= 0) {
-            asset = mem.spotPtr(mem.repair_mod + mod_layout.active.data_bot_inv + @as(usize, @intCast(bot)) * 0x80 + @as(usize, slot) * 8);
+    var max_slots: u32 = count;
+    if (bot >= 0 and max_slots < 8) max_slots = 8;
+    if (max_slots > 16) max_slots = 16;
+    for (0..max_slots) |slot_usize| {
+        const slot: u32 = @intCast(slot_usize);
+        var asset: Addr = if (slot < count) mem.spotPtr(bounds[0] + slot_usize * 0x60 + 8) else 0;
+        if (asset == 0 and bot >= 0 and slot < 16) {
+            asset = mem.spotPtr(mem.repair_mod + mod_layout.active.data_bot_inv + @as(usize, @intCast(bot)) * 0x80 + slot_usize * 8);
         }
-        if (asset != 0 and assetContains(asset, "smoke")) registerSmoke(body, slot);
+        if (sight_smoke and (slot == 6 or slot == 2 or slot == 5) and asset != 0 and assetContains(asset, "smoke")) {
+            registerSmoke(body, slot);
+        }
+        if (tuning.isInitialized() and asset != 0) {
+            const weapon = a5Weapon(body, slot);
+            if (weapon != 0) {
+                const sw_data = mem.spotPtr(weapon + 0x30);
+                const firing = mem.spotPtr(mem.spotPtr(weapon + 0x288) + 0x2F0);
+                const wfd: Addr = if (firing != 0 and mem.spotPtr(firing) == priority.t5_host + 0x2dfbcc8)
+                    mem.spotPtr(firing + 0x130)
+                else
+                    0;
+                tuning.registerWeapon(null, asset, sw_data, wfd);
+            }
+        }
     }
 }
 
-pub fn detonate(entity: Addr, source: Addr) callconv(.c) void {
+pub fn detonate(entity: Addr, source: Addr, owner_weak: Addr, unlock_asset: Addr) callconv(.c) void {
+    tuning.captureExplosion(entity, owner_weak, unlock_asset);
     if (!sight_smoke or !priority.t5Active()) return;
     const data = mem.spotPtr(entity + 0x28);
     const projectile = if (source != 0) mem.spotPtr(source + 0x30) else 0;

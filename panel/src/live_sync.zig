@@ -109,6 +109,16 @@ pub const LiveFlags = struct {
     live_teams: bool = false,
 };
 
+pub const LiveTuning = struct {
+    version: i32 = 0,
+    enabled: bool = false,
+    has_weapons: bool = false,
+    has_fields: bool = false,
+    applied: u32 = 0,
+    snapshots: u32 = 0,
+    weapons: u32 = 0,
+};
+
 pub const LivePanel = struct {
     online: bool = false,
     reason: ?[]const u8 = null,
@@ -118,6 +128,7 @@ pub const LivePanel = struct {
     player_elites: bool = false,
     flags: LiveFlags = .{},
     players: []const LivePlayer = &.{},
+    tuning: LiveTuning = .{},
 
     pub fn writeJson(self: *const LivePanel, w: anytype) !void {
         if (!self.online) {
@@ -142,6 +153,7 @@ pub const LivePanel = struct {
             player_elites: bool,
             flags: LiveFlags,
             players: []const LivePlayer,
+            tuning: LiveTuning,
         };
         try w.print("{f}", .{std.json.fmt(OnlinePayload{
             .tick = self.tick,
@@ -150,6 +162,7 @@ pub const LivePanel = struct {
             .player_elites = self.player_elites,
             .flags = self.flags,
             .players = self.players,
+            .tuning = self.tuning,
         }, .{})});
     }
 };
@@ -253,6 +266,15 @@ pub fn readLivePanel(arena: std.mem.Allocator, io: std.Io, game_dir: []const u8)
                     .live_teams = (snap.flags & shm.Flag.LIVE_TEAMS) != 0,
                 },
                 .players = players.items,
+                .tuning = .{
+                    .version = snap.tuning.version,
+                    .enabled = (snap.tuning.flags & protocol.TuningFlag.ENABLED) != 0,
+                    .has_weapons = (snap.tuning.flags & protocol.TuningFlag.HAS_WEAPONS) != 0,
+                    .has_fields = (snap.tuning.flags & protocol.TuningFlag.HAS_FIELDS) != 0,
+                    .applied = snap.tuning.applied,
+                    .snapshots = snap.tuning.snapshots,
+                    .weapons = snap.tuning.weapons,
+                },
             };
         }
         io.sleep(.fromMilliseconds(1), .awake) catch {};
@@ -442,6 +464,7 @@ pub const TelemetryCache = struct {
     cavalry: OwnedKvMap = .{},
     loadout: OwnedKvMap = .{},
     perf: OwnedKvMap = .{},
+    tuning: OwnedKvMap = .{},
     elite_active: ?[]u8 = null,
     elite_total: ?[]u8 = null,
     elite_player_ready: ?[]u8 = null,
@@ -472,6 +495,7 @@ pub const TelemetryCache = struct {
         self.cavalry.clear(self.gpa);
         self.loadout.clear(self.gpa);
         self.perf.clear(self.gpa);
+        self.tuning.clear(self.gpa);
         clearOptStr(self.gpa, &self.elite_active);
         clearOptStr(self.gpa, &self.elite_total);
         clearOptStr(self.gpa, &self.elite_player_ready);
@@ -536,6 +560,8 @@ pub const TelemetryCache = struct {
             try pushCappedString(self.gpa, &self.team_switches, 6, tail);
         } else if (std.mem.find(u8, ln, "test5 perf roster ")) |idx| {
             try self.perf.replaceFromText(self.gpa, ln[idx + "test5 perf roster ".len ..]);
+        } else if (std.mem.find(u8, ln, "test5 tuning ")) |idx| {
+            try self.tuning.replaceFromText(self.gpa, ln[idx + "test5 tuning ".len ..]);
         }
     }
 
@@ -712,6 +738,8 @@ pub const TelemetryCache = struct {
         try self.loadout.writeJson(w);
         try w.print(",\"team_switches\":{f},\"perf\":", .{std.json.fmt(self.team_switches.items, .{})});
         try self.perf.writeJson(w);
+        try w.writeAll(",\"tuning\":");
+        try self.tuning.writeJson(w);
         try w.print(",\"linux_compat\":{{\"has_log\":{s},\"xca_calls\":{d},\"cpuset_eat\":{f},\"wvt_redirects\":{d},\"datapath_injects\":{d}}}}}", .{
             if (self.lx_has_log) "true" else "false",
             self.lx_xca_calls,

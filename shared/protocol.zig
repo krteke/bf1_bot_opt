@@ -137,6 +137,211 @@ pub const VEHICLE_CLAIMS = [_]VehicleClaimDef{
 
 pub const CLAIM_COUNT: usize = VEHICLE_CLAIMS.len;
 
+// ---- Runtime Numerical Tuning Shared Schema (`bf1bot_tuning.cfg`) ----
+
+pub const TUNING_FILENAME = "bf1bot_tuning.cfg";
+pub const TUNING_MAX_WEAPONS: usize = 64;
+pub const TUNING_MAX_FIELDS: usize = 128;
+
+pub const TuningFlag = struct {
+    pub const ENABLED: u32 = 1 << 0;
+    pub const HAS_WEAPONS: u32 = 1 << 1;
+    pub const HAS_FIELDS: u32 = 1 << 2;
+};
+
+pub const TuningRoot = enum(u8) {
+    weapon_firing_data = 0,
+    firing_function_data = 1,
+    gun_sway_data = 2,
+    bullet_entity_data = 3,
+    explosion_entity_data = 4,
+    soldier_weapon_data = 5,
+
+    pub fn name(self: TuningRoot) []const u8 {
+        return switch (self) {
+            .weapon_firing_data => "WeaponFiringData",
+            .firing_function_data => "FiringFunctionData",
+            .gun_sway_data => "GunSwayData",
+            .bullet_entity_data => "BulletEntityData",
+            .explosion_entity_data => "ExplosionEntityData",
+            .soldier_weapon_data => "SoldierWeaponData",
+        };
+    }
+
+    pub fn parse(s: []const u8) ?TuningRoot {
+        if (std.ascii.eqlIgnoreCase(s, "WeaponFiringData")) return .weapon_firing_data;
+        if (std.ascii.eqlIgnoreCase(s, "FiringFunctionData")) return .firing_function_data;
+        if (std.ascii.eqlIgnoreCase(s, "GunSwayData")) return .gun_sway_data;
+        if (std.ascii.eqlIgnoreCase(s, "BulletEntityData") or
+            std.ascii.eqlIgnoreCase(s, "ProjectileEntityData")) return .bullet_entity_data;
+        if (std.ascii.eqlIgnoreCase(s, "ExplosionEntityData") or
+            std.ascii.eqlIgnoreCase(s, "VeniceExplosionEntityData")) return .explosion_entity_data;
+        if (std.ascii.eqlIgnoreCase(s, "SoldierWeaponData")) return .soldier_weapon_data;
+        return null;
+    }
+};
+
+pub const TuningApplyTo = enum(u8) {
+    both = 0,
+    human_only = 1,
+    bot_only = 2,
+    split = 3,
+
+    pub fn name(self: TuningApplyTo) []const u8 {
+        return switch (self) {
+            .both => "both",
+            .human_only => "human_only",
+            .bot_only => "bot_only",
+            .split => "split",
+        };
+    }
+
+    pub fn parse(s: []const u8) TuningApplyTo {
+        if (std.ascii.eqlIgnoreCase(s, "human_only")) return .human_only;
+        if (std.ascii.eqlIgnoreCase(s, "bot_only")) return .bot_only;
+        if (std.ascii.eqlIgnoreCase(s, "split")) return .split;
+        return .both;
+    }
+};
+
+pub const TuningFieldOp = enum(u8) {
+    set = 0,
+    mul = 1,
+
+    pub fn name(self: TuningFieldOp) []const u8 {
+        return switch (self) {
+            .set => "set",
+            .mul => "mul",
+        };
+    }
+
+    pub fn parse(s: []const u8) TuningFieldOp {
+        return if (std.ascii.eqlIgnoreCase(s, "mul")) .mul else .set;
+    }
+};
+
+pub const CombatMults = struct {
+    dmg_h: f32 = 1.0,
+    dmg_b: f32 = 1.0,
+    br_h: f32 = 1.0,
+    br_b: f32 = 1.0,
+    bd_h: f32 = 1.0,
+    bd_b: f32 = 1.0,
+    bi_h: f32 = 1.0,
+    bi_b: f32 = 1.0,
+
+    pub inline fn mul(self: CombatMults, other: CombatMults) CombatMults {
+        return .{
+            .dmg_h = self.dmg_h * other.dmg_h,
+            .dmg_b = self.dmg_b * other.dmg_b,
+            .br_h = self.br_h * other.br_h,
+            .br_b = self.br_b * other.br_b,
+            .bd_h = self.bd_h * other.bd_h,
+            .bd_b = self.bd_b * other.bd_b,
+            .bi_h = self.bi_h * other.bi_h,
+            .bi_b = self.bi_b * other.bi_b,
+        };
+    }
+
+    pub inline fn hasDamage(self: CombatMults) bool {
+        return !nearOne(self.dmg_h) or !nearOne(self.dmg_b);
+    }
+
+    pub inline fn hasExplosion(self: CombatMults) bool {
+        return !nearOne(self.br_h) or !nearOne(self.br_b) or
+            !nearOne(self.bd_h) or !nearOne(self.bd_b) or
+            !nearOne(self.bi_h) or !nearOne(self.bi_b);
+    }
+};
+
+pub const EbxMults = struct {
+    rof: f32 = 1.0,
+    mag: f32 = 1.0,
+    reload: f32 = 1.0,
+    overheat: f32 = 1.0,
+    recoil: f32 = 1.0,
+    spread: f32 = 1.0,
+    speed: f32 = 1.0,
+    grav: f32 = 1.0,
+    drag: f32 = 1.0,
+
+    pub inline fn mul(self: EbxMults, other: EbxMults) EbxMults {
+        return .{
+            .rof = self.rof * other.rof,
+            .mag = self.mag * other.mag,
+            .reload = self.reload * other.reload,
+            .overheat = self.overheat * other.overheat,
+            .recoil = self.recoil * other.recoil,
+            .spread = self.spread * other.spread,
+            .speed = self.speed * other.speed,
+            .grav = self.grav * other.grav,
+            .drag = self.drag * other.drag,
+        };
+    }
+
+    pub inline fn anyActive(self: EbxMults) bool {
+        return !nearOne(self.rof) or !nearOne(self.mag) or !nearOne(self.reload) or
+            !nearOne(self.overheat) or !nearOne(self.recoil) or !nearOne(self.spread) or
+            !nearOne(self.speed) or !nearOne(self.grav) or !nearOne(self.drag);
+    }
+};
+
+pub const TuningFloatRange = struct {
+    global_key: []const u8,
+    weapon_key: []const u8,
+    min: f32,
+    max: f32,
+};
+
+/// Canonical 17 float tuning channels shared between `dinput8.dll` and `bf1-panel`.
+/// Order matches the pipe-delimited columns in `weapon|target|apply_to|...`.
+pub const TUNING_CHANNELS = [_]TuningFloatRange{
+    .{ .global_key = "damage_human", .weapon_key = "dmg_h", .min = 0.05, .max = 50.0 },
+    .{ .global_key = "damage_bot", .weapon_key = "dmg_b", .min = 0.05, .max = 50.0 },
+    .{ .global_key = "blast_radius_human", .weapon_key = "br_h", .min = 0.1, .max = 20.0 },
+    .{ .global_key = "blast_radius_bot", .weapon_key = "br_b", .min = 0.1, .max = 20.0 },
+    .{ .global_key = "blast_damage_human", .weapon_key = "bd_h", .min = 0.05, .max = 50.0 },
+    .{ .global_key = "blast_damage_bot", .weapon_key = "bd_b", .min = 0.05, .max = 50.0 },
+    .{ .global_key = "blast_impulse_human", .weapon_key = "bi_h", .min = 0.0, .max = 50.0 },
+    .{ .global_key = "blast_impulse_bot", .weapon_key = "bi_b", .min = 0.0, .max = 50.0 },
+    .{ .global_key = "rof_mult", .weapon_key = "rof", .min = 0.1, .max = 20.0 },
+    .{ .global_key = "mag_mult", .weapon_key = "mag", .min = 0.1, .max = 50.0 },
+    .{ .global_key = "reload_mult", .weapon_key = "reload", .min = 0.1, .max = 10.0 },
+    .{ .global_key = "overheat_mult", .weapon_key = "overheat", .min = 0.0, .max = 10.0 },
+    .{ .global_key = "recoil_mult", .weapon_key = "recoil", .min = 0.0, .max = 10.0 },
+    .{ .global_key = "spread_mult", .weapon_key = "spread", .min = 0.0, .max = 10.0 },
+    .{ .global_key = "speed_mult", .weapon_key = "speed", .min = 0.1, .max = 10.0 },
+    .{ .global_key = "gravity_mult", .weapon_key = "grav", .min = 0.0, .max = 10.0 },
+    .{ .global_key = "drag_mult", .weapon_key = "drag", .min = 0.0, .max = 10.0 },
+};
+
+pub inline fn nearOne(v: f32) bool {
+    return @abs(v - 1.0) < 1e-4;
+}
+
+pub inline fn clampF32(v: f32, lo: f32, hi: f32, fallback: f32) f32 {
+    if (!std.math.isFinite(v)) return fallback;
+    return @max(lo, @min(hi, v));
+}
+
+pub fn isValidTuningTarget(s: []const u8) bool {
+    if (s.len == 0 or s.len > 63) return false;
+    for (s) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '*' and c != '-') return false;
+    }
+    return true;
+}
+
+pub fn isValidFieldPath(s: []const u8) bool {
+    if (s.len == 0 or s.len > 126) return false;
+    if (std.mem.find(u8, s, "..") != null) return false;
+    if (s[0] == '.' or s[s.len - 1] == '.') return false;
+    for (s) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '.') return false;
+    }
+    return true;
+}
+
 comptime {
     if (CLAIM_COUNT != CLAIM_KINDS - 1) {
         @compileError("VEHICLE_CLAIMS must cover every non-unknown ClaimKind exactly once");
@@ -158,4 +363,15 @@ test "protocol invariants" {
     try std.testing.expect(lookupKnownDll(V051_ALPHA_DLL) != null);
     try std.testing.expect(lookupKnownHost(V04_ALPHA_EXE) != null);
     try std.testing.expect(lookupKnownDll("0000") == null);
+
+    try std.testing.expectEqual(@as(usize, 17), TUNING_CHANNELS.len);
+    try std.testing.expectEqual(TuningRoot.bullet_entity_data, TuningRoot.parse("ProjectileEntityData").?);
+    try std.testing.expectEqual(TuningRoot.explosion_entity_data, TuningRoot.parse("VeniceExplosionEntityData").?);
+    try std.testing.expect(TuningRoot.parse("BogusData") == null);
+    try std.testing.expect(isValidTuningTarget("U_MP18_Factory"));
+    try std.testing.expect(isValidTuningTarget("*"));
+    try std.testing.expect(!isValidTuningTarget("bad/path"));
+    try std.testing.expect(isValidFieldPath("FireLogic.RateOfFire"));
+    try std.testing.expect(!isValidFieldPath("FireLogic..RateOfFire"));
+    try std.testing.expect(!isValidFieldPath(".Leading"));
 }

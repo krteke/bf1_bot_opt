@@ -6,6 +6,7 @@ const assets = @import("assets");
 const schema = @import("schema.zig");
 const config_store = @import("config_store.zig");
 const live_sync = @import("live_sync.zig");
+const tuning_store = @import("tuning_store.zig");
 
 const INDEX_HTML = assets.index_html;
 const STYLES_CSS = assets.styles_css;
@@ -55,11 +56,14 @@ const AppState = struct {
         const dir_ok = config_store.isDir(self.io, game_dir);
         if (!dir_ok) {
             const def = schema.Config.defaults();
+            const def_tuning = tuning_store.TuningConfig.defaults();
             const names = try schema.loadDefaultNames(arena);
             try w.print("{{\"game_dir\":{f},\"health\":{{\"exists\":false,\"issues\":[\"请先选择《战地 1》游戏目录\"]}},\"config\":", .{
                 std.json.fmt(game_dir, .{}),
             });
             try def.writeJson(w);
+            try w.writeAll(",\"tuning\":");
+            try def_tuning.writeJson(w);
             try w.print(",\"config_mtime\":0.0,\"map_list\":{{\"exists\":false,\"entries\":[],\"raw\":\"\"}},\"bot_names\":{f},\"backups\":[],\"launch\":null,\"local_ips\":{f}}}", .{
                 std.json.fmt(names, .{}),
                 std.json.fmt(ips, .{}),
@@ -68,6 +72,7 @@ const AppState = struct {
         }
 
         const loaded = try config_store.loadConfig(arena, self.io, game_dir);
+        const loaded_tuning = tuning_store.load(arena, self.io, game_dir);
         const names = try config_store.loadBotNames(arena, self.io, game_dir);
         const backups = try config_store.listBackups(arena, self.io, game_dir);
         const launch = try config_store.buildLaunchCommands(arena, self.io, self.env_paths.home, game_dir, &loaded.cfg, "", "", "");
@@ -76,6 +81,8 @@ const AppState = struct {
         try config_store.writeHealthJson(arena, self.io, game_dir, &self.health_cache, w);
         try w.writeAll(",\"config\":");
         try loaded.cfg.writeJson(w);
+        try w.writeAll(",\"tuning\":");
+        try loaded_tuning.writeJson(w);
         try w.print(",\"config_mtime\":{d:.6},\"map_list\":", .{loaded.mtime});
         try config_store.writeMapListJson(arena, self.io, game_dir, w);
         try w.print(",\"bot_names\":{f},\"backups\":{f},\"launch\":{f},\"local_ips\":{f}}}", .{
@@ -211,6 +218,8 @@ const PostRoute = enum {
     game_dir,
     preview,
     save,
+    tuning_save,
+    tuning_reset,
     live_action,
     rollback,
     presets,
@@ -220,6 +229,8 @@ fn parsePostRoute(path: []const u8) ?PostRoute {
     if (std.mem.eql(u8, path, "/api/game-dir")) return .game_dir;
     if (std.mem.eql(u8, path, "/api/preview")) return .preview;
     if (std.mem.eql(u8, path, "/api/save")) return .save;
+    if (std.mem.eql(u8, path, "/api/tuning/save")) return .tuning_save;
+    if (std.mem.eql(u8, path, "/api/tuning/reset")) return .tuning_reset;
     if (std.mem.eql(u8, path, "/api/live/action")) return .live_action;
     if (std.mem.eql(u8, path, "/api/rollback")) return .rollback;
     if (std.mem.eql(u8, path, "/api/presets")) return .presets;
@@ -418,6 +429,55 @@ fn handleRequestInner(app: *AppState, arena: std.mem.Allocator, req: *std.http.S
                     try w.print(",\"summary\":{{\"live\":{d},\"respawn\":{d},\"restart\":{d}}},\"state\":", .{
                         live_cnt, respawn_cnt, restart_cnt,
                     });
+                    try app.writeStateJson(arena, gd, w);
+                    try w.writeByte('}');
+                    sendJson(req, .ok, aw.written());
+                    return;
+                },
+                .tuning_save => {
+                    const gd = try app.getGameDirCopy(arena);
+                    if (gd.len == 0) {
+                        err_msg.* = "请先选择游戏目录";
+                        return error.InvalidInput;
+                    }
+                    const raw_val = obj.get("tuning") orelse std.json.Value{ .object = .empty };
+                    const clean = try tuning_store.validateFromJson(arena, raw_val, err_msg);
+                    var backup_id: ?[]const u8 = null;
+                    {
+                        app.mu.lockUncancelable(app.io);
+                        defer app.mu.unlock(app.io);
+                        backup_id = try config_store.createBackup(arena, app.io, gd, "tuning");
+                        try tuning_store.save(arena, app.io, gd, &clean);
+                    }
+                    var aw: std.Io.Writer.Allocating = .init(arena);
+                    const w = &aw.writer;
+                    try w.print("{{\"ok\":true,\"backup_id\":{f},\"tuning\":", .{std.json.fmt(backup_id, .{})});
+                    try clean.writeJson(w);
+                    try w.writeAll(",\"state\":");
+                    try app.writeStateJson(arena, gd, w);
+                    try w.writeByte('}');
+                    sendJson(req, .ok, aw.written());
+                    return;
+                },
+                .tuning_reset => {
+                    const gd = try app.getGameDirCopy(arena);
+                    if (gd.len == 0) {
+                        err_msg.* = "请先选择游戏目录";
+                        return error.InvalidInput;
+                    }
+                    const def_tuning = tuning_store.TuningConfig.defaults();
+                    var backup_id: ?[]const u8 = null;
+                    {
+                        app.mu.lockUncancelable(app.io);
+                        defer app.mu.unlock(app.io);
+                        backup_id = try config_store.createBackup(arena, app.io, gd, "tuning_reset");
+                        try tuning_store.save(arena, app.io, gd, &def_tuning);
+                    }
+                    var aw: std.Io.Writer.Allocating = .init(arena);
+                    const w = &aw.writer;
+                    try w.print("{{\"ok\":true,\"backup_id\":{f},\"tuning\":", .{std.json.fmt(backup_id, .{})});
+                    try def_tuning.writeJson(w);
+                    try w.writeAll(",\"state\":");
                     try app.writeStateJson(arena, gd, w);
                     try w.writeByte('}');
                     sendJson(req, .ok, aw.written());

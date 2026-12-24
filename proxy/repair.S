@@ -97,9 +97,12 @@ begin a5_host_hp
 slots a5_host_hp,2
 
 /* ServerExplosionEntity has accepted its first activation. Keep both
-   outgoing arguments and replay the two displaced stores. */
+   outgoing arguments and replay the two displaced stores. Also pass
+   owner WeakPtr (R9) and UnlockAsset (RCX) for explosion tuning. */
 begin a5_host_smoke
     save
+    mov r8,r9
+    mov r9,rcx
     mov rcx,rdi
     mov rdx,rsi
     call [rip+r2_a5_host_smoke_slots]
@@ -108,6 +111,20 @@ begin a5_host_smoke
     mov [rsp+0x30],r9
     jmp [rip+r2_a5_host_smoke_slots+8]
 slots a5_host_smoke,2
+
+/* ClientSoldierWeapon::ctor vtable assignment (0x13c9d30).
+   RBX = ClientSoldierWeapon*, RSI = SoldierWeaponData*.
+   slots[2] = ClientSoldierWeapon vtable (host + 0x2c72710). */
+begin a5_client_weapon
+    mov rax,[rip+r2_a5_client_weapon_slots+16]
+    mov [rbx],rax
+    save
+    mov rcx,rbx
+    mov rdx,rsi
+    call [rip+r2_a5_client_weapon_slots]
+    restore
+    jmp [rip+r2_a5_client_weapon_slots+8]
+slots a5_client_weapon,3
 
 /* Only the verified MSK caller has this loadout frame. Its stack starts
    eight bytes above the return address. RDI, RBX and R12B are the kit,

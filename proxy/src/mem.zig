@@ -261,6 +261,10 @@ pub extern const r2_a5_host_smoke: [0]u8;
 pub extern const r2_a5_host_smoke_end: [0]u8;
 pub extern const r2_a5_host_smoke_slots: [0]u8;
 
+pub extern const r2_a5_client_weapon: [0]u8;
+pub extern const r2_a5_client_weapon_end: [0]u8;
+pub extern const r2_a5_client_weapon_slots: [0]u8;
+
 pub extern const r2_a5_host_kit: [0]u8;
 pub extern const r2_a5_host_kit_end: [0]u8;
 pub extern const r2_a5_host_kit_slots: [0]u8;

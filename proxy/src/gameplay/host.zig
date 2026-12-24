@@ -15,6 +15,7 @@ const priority = @import("priority.zig");
 const server = @import("server.zig");
 const sight = @import("sight.zig");
 const rules = @import("rules.zig");
+const tuning = @import("tuning.zig");
 const Addr = mem.Addr;
 
 threadlocal var a5_before: f32 = 0;
@@ -155,6 +156,7 @@ fn a5Tick(manager: Addr) callconv(.c) void {
     const now = w.GetTickCount64();
     if (elites.a5_player_enabled) elites.a5PlayerWorld(context, now);
     a5Settings(now);
+    tuning.poll(now, false);
     _ = @atomicRmw(u32, &loadout.t5_list_epoch, .Add, 1, .monotonic);
     const slots = mem.spotPtr(manager + 0x2C0);
     const count = mem.spotInt(manager + 0x10);
@@ -316,6 +318,7 @@ pub fn a5HostStart(mod: Addr, host: Addr, file: [*:0]const w.WCHAR) bool {
 
     sight.a5_position = @ptrFromInt(mod + m.fn_position);
     sight.a5_held = @ptrFromInt(mod + m.fn_held);
+    sight.a5_held_opt = sight.a5_held;
     sight.a5_read_action = @ptrFromInt(host + 0xcd86c0);
     sight.a5_write_axis = @ptrFromInt(host + 0xcdc080);
     sight.a5_write_button = @ptrFromInt(host + 0xcdbe30);
@@ -370,6 +373,22 @@ pub fn a5HostStart(mod: Addr, host: Addr, file: [*:0]const w.WCHAR) bool {
         mem.spotBytes(host + 0xd2e69c, "\x0f\x28\x57\x40") and
         mem.gameplayInstall(host, 1, &smoke_hooks, "alpha5 smoke");
 
+    tuning.orig_detonate = @ptrFromInt(host + 0xd31df0);
+    var detonate_hooks = [_]mem.GameplayHook{.{
+        .rva = 0xd2e697,
+        .len = 5,
+        .expect = "\xe8\x54\x37\x00\x00",
+        .veneer = mem.veneer("p1_call"),
+        .fn_addr = @intFromPtr(&tuning.detonateExec),
+        .continuation = .{ 0xd2e69c, 0, 0 },
+    }};
+    tuning.detonate_hook_ready = sight.a5_smoke_ready and
+        mem.spotBytes(host + 0xd31df0, "\x40\x55\x41\x54\x41\x55\x41\x56\x41\x57") and
+        mem.gameplayInstall(host, 1, &detonate_hooks, "alpha5 detonate");
+
+    tuning.init(host);
+    if (!state.alpha_server) _ = tuning.installClientWeaponHook(host);
+
     rules.t5_features = (if (damage) rules.T5_HIT else 0) |
         (if (aim) rules.T5_SIGHT else 0) |
         (if (loadout.t5_loadout_ready) rules.T5_WAIT else 0) |
@@ -377,9 +396,10 @@ pub fn a5HostStart(mod: Addr, host: Addr, file: [*:0]const w.WCHAR) bool {
     a5_rules_ready = true;
     a5ReadRules(file);
     if (state.alpha_server) server.t5OpenPanel();
+    tuning.poll(w.GetTickCount64(), true);
 
     log.plog(
-        "alpha5 host roster=1 damage={d} aim={d} seats={d} panel={d} giant={d} loadout={d} cavalry={d} vehicles={d} names={d} smoke={d} reaction={d} team_hook={d} smoke_hook={d}",
+        "alpha5 host roster=1 damage={d} aim={d} seats={d} panel={d} giant={d} loadout={d} cavalry={d} vehicles={d} names={d} smoke={d} reaction={d} team_hook={d} smoke_hook={d} tuning_hook={d}",
         .{
             @intFromBool(damage),
             @intFromBool(aim),
@@ -394,6 +414,7 @@ pub fn a5HostStart(mod: Addr, host: Addr, file: [*:0]const w.WCHAR) bool {
             sight.sight_reaction_ms,
             @intFromBool(a5_team_ready),
             @intFromBool(sight.a5_smoke_ready),
+            @intFromBool(tuning.detonate_hook_ready),
         },
     );
     return true;

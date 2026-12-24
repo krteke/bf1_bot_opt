@@ -15,6 +15,7 @@ const priority = @import("priority.zig");
 const server = @import("server.zig");
 const cavalry = @import("cavalry.zig");
 const sight = @import("sight.zig");
+const tuning = @import("tuning.zig");
 const Addr = mem.Addr;
 
 pub const T5_CLAIM: u32 = 1;
@@ -550,7 +551,8 @@ fn t5BotVictim(body: Addr) bool {
 
 pub fn t5Damage(hit: [*]const u8, local: *[0xD0]u8, attacker: Addr, body: Addr) [*]const u8 {
     t5_pending_hit.frame = null;
-    if (!t5_events and !@atomicLoad(bool, &t5_damage_changed, .monotonic)) return hit;
+    const tuning_dmg = tuning.isDamageActive();
+    if (!t5_events and !tuning_dmg and !@atomicLoad(bool, &t5_damage_changed, .monotonic)) return hit;
     if (!priority.t5Active() or body == 0) return hit;
     _ = @atomicRmw(i32, &t5_hit_calls, .Add, 1, .monotonic);
 
@@ -568,7 +570,7 @@ pub fn t5Damage(hit: [*]const u8, local: *[0xD0]u8, attacker: Addr, body: Addr) 
         outgoing = !incoming and (attacker == player or (attacker != 0 and mem.spotPtr(attacker + 0x38) == id));
     }
 
-    if (!t5_events and !incoming and !outgoing and
+    if (!t5_events and !tuning_dmg and !incoming and !outgoing and
         @atomicLoad(u32, &t5_scale[2], .monotonic) == 10000 and
         @atomicLoad(u32, &t5_scale[3], .monotonic) == 10000) return hit;
 
@@ -580,7 +582,9 @@ pub fn t5Damage(hit: [*]const u8, local: *[0xD0]u8, attacker: Addr, body: Addr) 
     const role: u32 = if (incoming) 1 else if (outgoing) 0 else if (priority.t5Owned(attacker) >= 0) 2 else 3;
     if (t5_events) _ = @atomicRmw(i32, &t5_counts[role], .Add, 1, .monotonic);
     const factor = @atomicLoad(u32, &t5_scale[role], .monotonic);
-    if (factor == 10000) return hit;
+    const extra_mult: f32 = if (tuning_dmg) tuning.damageMult(hit, attacker, outgoing) else 1.0;
+    const total_scale: f32 = (@as(f32, @floatFromInt(factor)) / 10000.0) * extra_mult;
+    if (@abs(total_scale - 1.0) < 1e-4) return hit;
 
     const amount = mem.spotReadStruct(f32, @intFromPtr(hit) + 0x88) orelse {
         if (outgoing) _ = @atomicRmw(i32, &t5_no_amount, .Add, 1, .monotonic);
@@ -591,7 +595,7 @@ pub fn t5Damage(hit: [*]const u8, local: *[0xD0]u8, attacker: Addr, body: Addr) 
         return hit;
     }
 
-    const result = state.scaledHitCopy(hit, local, @as(f32, @floatFromInt(factor)) / 10000.0);
+    const result = state.scaledHitCopy(hit, local, total_scale);
     if (role < 3 and result == @as([*]const u8, local)) {
         var pair: [2]f32 = .{ amount, 0 };
         @memcpy(std.mem.asBytes(&pair[1]), result[0x88 .. 0x88 + 4]);
@@ -759,6 +763,7 @@ pub fn t5UpdateWorld(manager: Addr, slots: Addr, count: u32, now: u64) void {
         @atomicStore(u64, &sight.sight_live_until, 0, .monotonic);
         w.ReleaseSRWLockExclusive(&sight.sight_lock);
 
+        tuning.worldReset();
         t5ResetCombat();
         priority.t5_human = 0;
         for (0..4) |i| @atomicStore(i32, &t5_counts[i], 0, .monotonic);
@@ -809,7 +814,7 @@ noinline fn t5PollRoster(manager: Addr, slots: Addr, count: u32, now: u64) void 
     priority.t5_human = match.local;
     priority.t5_local_slot = match.local_slot;
 
-    if (sight.sight_smoke) {
+    if (sight.sight_smoke or tuning.isInitialized()) {
         if (priority.t5_human != 0) sight.inventory(priority.t5_human, mem.spotPtr(priority.t5_human + 0x1D18), -1);
         for (0..view.guests.count) |i| {
             const g = &view.guests.players[i];
@@ -818,7 +823,7 @@ noinline fn t5PollRoster(manager: Addr, slots: Addr, count: u32, now: u64) void 
     }
     if (loadout.t5_loadout_ready) t5ObserveElites(now, &view);
 
-    const track = t5_global_driver or t5_reporting or t5_extra_ms != 0 or (t5_features & T5_HIT) != 0 or sight.sight_smoke;
+    const track = t5_global_driver or t5_reporting or t5_extra_ms != 0 or (t5_features & T5_HIT) != 0 or sight.sight_smoke or tuning.isInitialized();
     if (n < t5_cost.n) {
         for (n..t5_cost.n) |k| t5_samples[k] = .{};
     }
@@ -839,7 +844,7 @@ noinline fn t5PollRoster(manager: Addr, slots: Addr, count: u32, now: u64) void 
             const s = &t5_samples[i_usize];
             const last = if (s.player == p) s.body else 0;
             t5TrackBody(s, p, team, body);
-            if (sight.sight_smoke and body != 0 and vehicle == 0) sight.inventory(p, body, @intCast(i));
+            if ((sight.sight_smoke or tuning.isInitialized()) and body != 0 and vehicle == 0) sight.inventory(p, body, @intCast(i));
             if (s.vehicle != vehicle) {
                 s.vehicle = vehicle;
                 s.vacant = 0;

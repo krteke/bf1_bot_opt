@@ -19,7 +19,7 @@ pub const T5_TEAMS: u32 = 2;
 pub const T5_NAMES: u32 = 4;
 pub const T5_WORLD: u32 = 8;
 
-const T5_BOT_BASE: u64 = 0x4246314400000000;
+pub const T5_BOT_BASE: u64 = 0x4246314400000000;
 
 pub var t5_priority: u32 = 0;
 pub var t5_host: Addr = 0;

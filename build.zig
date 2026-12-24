@@ -180,4 +180,14 @@ pub fn build(b: *std.Build) void {
     live_test_mod.addImport("shm", shm_mod);
     live_test_mod.addImport("protocol", protocol_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "live_sync_test", .root_module = live_test_mod })).step);
+
+    const tuning_store_test_mod = b.createModule(.{
+        .root_source_file = b.path("panel/src/tuning_store.zig"),
+        .target = target,
+        .optimize = test_optimize,
+    });
+    tuning_store_test_mod.addImport("shm", shm_mod);
+    tuning_store_test_mod.addImport("protocol", protocol_mod);
+    tuning_store_test_mod.addImport("assets", assets_mod);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "tuning_store_test", .root_module = tuning_store_test_mod })).step);
 }

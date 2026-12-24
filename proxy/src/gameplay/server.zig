@@ -41,14 +41,14 @@ fn t5UnixMs() i64 {
     return if (val > epoch) @intCast((val - epoch) / 10000) else 0;
 }
 
-fn t5PanelPath() ?[*:0]const w.WCHAR {
+pub fn panelPath() ?[*:0]const w.WCHAR {
     if (state.g_selfpath[0] == 0) return null;
     if (!ini.replaceBasenameW(&state.g_selfpath, w.L(shm.SHM_FILENAME), &g_panelpath)) return null;
     return @ptrCast(&g_panelpath);
 }
 
 pub fn t5OpenPanel() void {
-    const path = t5PanelPath() orelse return;
+    const path = panelPath() orelse return;
 
     const backing = w.CreateFileW(
         path,
@@ -332,7 +332,7 @@ fn a5LocalKeys(arg: ?*anyopaque) callconv(.winapi) w.DWORD {
 
 pub fn a5LocalControls() bool {
     if (state.alpha_phase == .server) return false;
-    const path = t5PanelPath() orelse return false;
+    const path = panelPath() orelse return false;
 
     const disk = w.CreateFileW(
         path,

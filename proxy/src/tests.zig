@@ -5,4 +5,6 @@ test {
     _ = @import("linux/xca.zig");
     _ = @import("gameplay/loadout.zig");
     _ = @import("gameplay/sight.zig");
+    _ = @import("gameplay/tuning_reflect.zig");
+    _ = @import("gameplay/tuning.zig");
 }

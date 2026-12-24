@@ -960,7 +960,7 @@ fn pruneBackups(arena: std.mem.Allocator, io: std.Io, root: []const u8, max_keep
 }
 
 fn createBackupImpl(arena: std.mem.Allocator, io: std.Io, game_dir: []const u8, reason: []const u8, do_prune: bool) !?[]const u8 {
-    const names = [_][]const u8{ "config.txt", "MapList.txt", "bf1bot_names.txt" };
+    const names = [_][]const u8{ "config.txt", "MapList.txt", "bf1bot_names.txt", "bf1bot_tuning.cfg" };
     var any = false;
     for (names) |n| {
         if (isFile(io, try std.fs.path.join(arena, &.{ game_dir, n }))) any = true;
@@ -1051,7 +1051,7 @@ pub fn restoreBackup(arena: std.mem.Allocator, io: std.Io, game_dir: []const u8,
     // Read & validate the target snapshot BEFORE creating pre_rollback or pruning old backups.
     const SnapshotFile = struct { name: []const u8, data: []const u8 };
     var snapshots: std.ArrayList(SnapshotFile) = .empty;
-    for ([_][]const u8{ "config.txt", "MapList.txt", "bf1bot_names.txt" }) |name| {
+    for ([_][]const u8{ "config.txt", "MapList.txt", "bf1bot_names.txt", "bf1bot_tuning.cfg" }) |name| {
         const src = try std.fs.path.join(arena, &.{ bdir, name });
         if (try live_sync.readFileOptional(arena, io, src, 4 * 1024 * 1024)) |data| {
             try snapshots.append(arena, .{ .name = name, .data = data });

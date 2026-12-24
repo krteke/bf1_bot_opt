@@ -4,6 +4,10 @@
     catalog: null,
     state: null,
     draft: null,
+    tuningDraft: null,
+    tuningDirty: false,
+    tuningCatalogOpen: true,
+    tuningNameMap: new Map(),
     namesDraft: [],
     namesDirty: false,
     userPresets: [],
@@ -529,6 +533,7 @@
       renderLiveProcesses(data.processes || []);
       renderShmPanel(data.panel || {});
       renderTelemetry(data.telemetry || {});
+      renderTuningLiveStatus(data.panel || {}, data.telemetry || {});
 
       if (data.config_mtime && S.lastKnownMtime && Math.abs(data.config_mtime - S.lastKnownMtime) > 0.01) {
         $("externalEditBanner").classList.remove("hidden");
@@ -655,6 +660,473 @@
     $("eliteTeamLog").textContent = lines.length ? lines.join("\n") : "暂无精英兵或换边记录";
   }
 
+  // ---- Runtime Numerical Tuning Tab (Phase 1) ----
+  const TUNING_COMBAT_PAIRS = [
+    ["伤害倍率", "damage_human", "damage_bot", 0.05, 50, 0.1],
+    ["爆炸半径", "blast_radius_human", "blast_radius_bot", 0.1, 20, 0.1],
+    ["爆炸伤害", "blast_damage_human", "blast_damage_bot", 0.05, 50, 0.1],
+    ["爆炸冲量", "blast_impulse_human", "blast_impulse_bot", 0, 50, 0.1],
+  ];
+  const TUNING_EBX_SPECS = [
+    ["rof_mult", "射速倍率", ">1 更快", 0.1, 20, 0.1],
+    ["mag_mult", "弹匣容量倍率", ">1 更多", 0.1, 50, 0.1],
+    ["reload_mult", "换弹时间倍率", "<1 更快", 0.1, 10, 0.1],
+    ["overheat_mult", "过热热量倍率", "<1 更难过热", 0, 10, 0.1],
+    ["recoil_mult", "后坐力倍率", "<1 更稳", 0, 10, 0.1],
+    ["spread_mult", "散布倍率", "<1 更准", 0, 10, 0.1],
+    ["speed_mult", "弹丸初速倍率", ">1 更快", 0.1, 10, 0.1],
+    ["gravity_mult", "弹丸重力倍率", "0 无下坠", 0, 10, 0.1],
+    ["drag_mult", "空气阻力倍率", "0 无减速", 0, 10, 0.1],
+  ];
+  const TUNING_ROOT_OBJS = [
+    "WeaponFiringData",
+    "FiringFunctionData",
+    "GunSwayData",
+    "BulletEntityData",
+    "ExplosionEntityData",
+    "SoldierWeaponData",
+  ];
+  const isNearOne = (v) => Math.abs(Number(v ?? 1) - 1) < 1e-4;
+
+  function buildTuningCatalogIndex() {
+    S.tuningNameMap = new Map();
+    if (!S.catalog) return;
+    const dl = $("tuningTargetDatalist");
+    const opts = [`<option value="*">全部武器 (*)</option>`];
+    const seen = new Set(["*"]);
+    const addOpt = (id, label) => {
+      if (!id) return;
+      const low = id.toLowerCase();
+      if (!S.tuningNameMap.has(low)) S.tuningNameMap.set(low, label);
+      if (!seen.has(low)) {
+        seen.add(low);
+        opts.push(`<option value="${esc(id)}">${esc(label)}</option>`);
+      }
+    };
+    for (const g of S.catalog.weapon_families || []) {
+      for (const it of g.items || []) addOpt(it.id, `[家族] ${it.name}`);
+    }
+    for (const it of S.catalog.weapons || []) {
+      addOpt(it.id, `${it.name} (${it.group})`);
+    }
+    for (const g of S.catalog.gadget_folders || []) {
+      for (const it of g.items || []) addOpt(it.id, `[装备组] ${it.name}`);
+    }
+    for (const it of S.catalog.gadgets || []) {
+      addOpt(it.id, `${it.name} (${it.group})`);
+    }
+    if (dl) dl.innerHTML = opts.join("");
+  }
+
+  function lookupTuningTargetLabel(target) {
+    if (!target) return "";
+    if (target === "*") return "全部武器";
+    return S.tuningNameMap.get(target.toLowerCase()) || "";
+  }
+
+  function updateTuningSaveBtn() {
+    const btn = $("btnTuningSave");
+    if (!btn) return;
+    btn.classList.toggle("tuning-dirty", S.tuningDirty);
+    btn.textContent = S.tuningDirty ? "应用并热同步 *" : "应用并热同步";
+  }
+
+  function ensureTuningAutoEnabled() {
+    if (S.tuningDraft && !S.tuningDraft.enabled) {
+      S.tuningDraft.enabled = true;
+      const cb = $("tuningEnabled");
+      if (cb) cb.checked = true;
+    }
+  }
+
+  function addOrFocusWeaponRule(target) {
+    const clean = (target || "").trim();
+    if (!clean) { toast("请先搜索选择或输入武器 ID", true); return; }
+    const existingIdx = (S.tuningDraft.weapons || []).findIndex((w) => w.target.toLowerCase() === clean.toLowerCase());
+    if (existingIdx >= 0) {
+      const card = $("tuningWeaponsList").querySelector(`[data-tw-card="${existingIdx}"]`);
+      if (card) {
+        card.scrollIntoView({ behavior: "smooth", block: "center" });
+        card.classList.add("flash");
+        setTimeout(() => card.classList.remove("flash"), 1200);
+      }
+      toast(`已在列表中定位到 ${lookupTuningTargetLabel(clean) || clean}`);
+      return;
+    }
+    ensureTuningAutoEnabled();
+    S.tuningDraft.weapons.push({
+      target: clean, apply_to: "both",
+      dmg_h: 1, dmg_b: 1, br_h: 1, br_b: 1, bd_h: 1, bd_b: 1, bi_h: 1, bi_b: 1,
+      rof: 1, mag: 1, reload: 1, overheat: 1, recoil: 1, spread: 1, speed: 1, grav: 1, drag: 1,
+    });
+    S.tuningDirty = true;
+    renderTuningTab();
+    const newIdx = S.tuningDraft.weapons.length - 1;
+    const card = $("tuningWeaponsList").querySelector(`[data-tw-card="${newIdx}"]`);
+    if (card) {
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      card.classList.add("flash");
+      setTimeout(() => card.classList.remove("flash"), 1200);
+    }
+    toast(`已添加「${lookupTuningTargetLabel(clean) || clean}」，修改倍率后点击「应用并热同步」生效`);
+  }
+
+  function renderTuningWeaponCatalog() {
+    const grid = $("tuningWeaponGrid");
+    const wrap = $("tuningWeaponCatalogWrap");
+    const toggleBtn = $("btnToggleWeaponCatalog");
+    if (!grid || !S.catalog) return;
+    if (wrap) wrap.classList.toggle("hidden", !S.tuningCatalogOpen);
+    if (toggleBtn) toggleBtn.textContent = S.tuningCatalogOpen ? "收起武器目录" : "展开武器目录";
+    if (!S.tuningCatalogOpen) return;
+
+    const q = ($("tuningWeaponSearch")?.value || "").trim().toLowerCase();
+    const mode = $("tuningWeaponMode")?.value || "exact";
+    const addedSet = new Set((S.tuningDraft?.weapons || []).map((w) => w.target.toLowerCase()));
+    let html = "";
+
+    if (mode === "family") {
+      for (const g of S.catalog.weapon_families || []) {
+        const items = (g.items || []).filter((it) => !q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q) || g.group.toLowerCase().includes(q));
+        if (!items.length) continue;
+        html += `<div class="cat-group-title">${esc(g.group)}（按整个枪系）</div>`;
+        for (const it of items) {
+          const isAdded = addedSet.has(it.id.toLowerCase());
+          html += `<div class="cat-item${isAdded ? " added" : ""}" data-tune-pick="${esc(it.id)}">
+            <div><div>${esc(it.name)}</div><div class="cat-sub">${esc(it.id)}</div></div>
+            <span>${isAdded ? "已添加" : "+ 添加"}</span>
+          </div>`;
+        }
+      }
+    } else if (mode === "gadget") {
+      for (const g of S.catalog.gadget_folders || []) {
+        const items = (g.items || []).filter((it) => !q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q) || g.group.toLowerCase().includes(q));
+        if (!items.length) continue;
+        html += `<div class="cat-group-title">${esc(g.group)}（整类装备）</div>`;
+        for (const it of items) {
+          const isAdded = addedSet.has(it.id.toLowerCase());
+          html += `<div class="cat-item${isAdded ? " added" : ""}" data-tune-pick="${esc(it.id)}">
+            <div><div>${esc(it.name)}</div><div class="cat-sub">${esc(it.id)}</div></div>
+            <span>${isAdded ? "已添加" : "+ 添加"}</span>
+          </div>`;
+        }
+      }
+      const gItems = (S.catalog.gadgets || []).filter(
+        (it) => !q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q) || it.group.toLowerCase().includes(q) || (it.short || "").toLowerCase().includes(q)
+      );
+      let lastG = "";
+      for (const it of gItems) {
+        if (it.group !== lastG) {
+          lastG = it.group;
+          html += `<div class="cat-group-title">${esc(lastG)}（精确装备）</div>`;
+        }
+        const isAdded = addedSet.has(it.id.toLowerCase());
+        html += `<div class="cat-item${isAdded ? " added" : ""}" data-tune-pick="${esc(it.id)}">
+          <div><div>${esc(it.name)}</div><div class="cat-sub">${esc(it.id)}</div></div>
+          <span>${isAdded ? "已添加" : "+ 添加"}</span>
+        </div>`;
+      }
+    } else {
+      const items = (S.catalog.weapons || []).filter(
+        (it) => !q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q) || it.group.toLowerCase().includes(q) || (it.short || "").toLowerCase().includes(q)
+      );
+      let lastG = "";
+      for (const it of items) {
+        if (it.group !== lastG) {
+          lastG = it.group;
+          html += `<div class="cat-group-title">${esc(lastG)}</div>`;
+        }
+        const isAdded = addedSet.has(it.id.toLowerCase());
+        const fac = it.faction === "entente" ? "协约" : it.faction === "central" ? "同盟" : "";
+        html += `<div class="cat-item${isAdded ? " added" : ""}" data-tune-pick="${esc(it.id)}">
+          <div><div>${esc(it.name)} ${fac ? `<span class="cat-sub">[${fac}]</span>` : ""}</div><div class="cat-sub">${esc(it.id)}</div></div>
+          <span>${isAdded ? "已添加" : "+ 添加"}</span>
+        </div>`;
+      }
+    }
+
+    grid.innerHTML = html || `<div class="muted-note">没有匹配的武器，可切换上方模式（精确变体 / 武器家族 / 装备手雷）或在右侧手填自定义 ID。</div>`;
+    grid.querySelectorAll("[data-tune-pick]").forEach((el) => {
+      el.addEventListener("click", () => addOrFocusWeaponRule(el.dataset.tunePick));
+    });
+  }
+
+  function renderTuningLiveStatus(panel, telemetry) {
+    const badge = $("tuningLiveBadge");
+    const grid = $("tuningTelemetryGrid");
+    if (!badge || !grid) return;
+    const shmT = panel && panel.online && panel.tuning ? panel.tuning : null;
+    const logT = telemetry && telemetry.tuning && Object.keys(telemetry.tuning).length ? telemetry.tuning : null;
+    if (shmT) {
+      badge.className = "pill " + (shmT.enabled ? "ok" : "muted");
+      badge.textContent = shmT.enabled ? `独立服热改运行中 v${shmT.version}` : `独立服原版模式 v${shmT.version}`;
+      grid.innerHTML = [
+        ["同步通道", "bf1bot_panel.shm (双端)"],
+        ["规则版本", `v${shmT.version}`],
+        ["已发现武器数", String(shmT.weapons)],
+        ["生效 EBX 字段", String(shmT.applied)],
+        ["已备份原值槽位", String(shmT.snapshots)],
+      ].map(([k, v]) => `<div class="kv-item"><div class="kv-k">${k}</div><div class="kv-v">${esc(v)}</div></div>`).join("");
+    } else if (logT) {
+      const en = logT.enabled === "1";
+      badge.className = "pill " + (en ? "ok" : "muted");
+      badge.textContent = en ? `已热生效 (${logT.side || "solo"} v${logT.ver || 0})` : `原版数值 (${logT.side || "solo"})`;
+      grid.innerHTML = [
+        ["运行侧", logT.side || "solo"],
+        ["规则版本", `v${logT.ver || 0}`],
+        ["已发现武器数", logT.weapons || "0"],
+        ["生效 EBX 字段", logT.applied || "0"],
+        ["已备份原值槽位", logT.snapshots || "0"],
+        ["最近恢复原值数", logT.restored || "0"],
+      ].map(([k, v]) => `<div class="kv-item"><div class="kv-k">${k}</div><div class="kv-v">${esc(v)}</div></div>`).join("");
+    } else {
+      badge.className = "pill muted";
+      badge.textContent = "等待游戏启动";
+      grid.innerHTML = `<div class="muted-note">启动单机 Solo 或独立服双开后，这里会实时显示已发现武器数、生效字段数以及自动备份的原值快照数。</div>`;
+    }
+  }
+
+  function renderWeaponCombatFields(w, idx) {
+    const mode = w.apply_to || "both";
+    const mk = (k, lbl, min, max, step) => {
+      const val = w[k] ?? 1;
+      const mod = !isNearOne(val) ? " is-modified" : "";
+      return `<label class="tuning-mini-field"><span>${lbl}</span><input class="${mod}" type="number" data-tw-idx="${idx}" data-tw-key="${k}" value="${val}" min="${min}" max="${max}" step="${step}"></label>`;
+    };
+    if (mode === "both") {
+      return [
+        mk("dmg_h", "伤害 (真人+人机)", 0.05, 50, 0.1),
+        mk("br_h", "爆炸半径 (同步)", 0.1, 20, 0.1),
+        mk("bd_h", "爆炸伤害 (同步)", 0.05, 50, 0.1),
+        mk("bi_h", "爆炸冲量 (同步)", 0, 50, 0.1),
+      ].join("");
+    }
+    if (mode === "human_only") {
+      return [
+        mk("dmg_h", "仅真人伤害", 0.05, 50, 0.1),
+        mk("br_h", "仅真人爆炸半径", 0.1, 20, 0.1),
+        mk("bd_h", "仅真人爆炸伤害", 0.05, 50, 0.1),
+        mk("bi_h", "仅真人爆炸冲量", 0, 50, 0.1),
+      ].join("");
+    }
+    if (mode === "bot_only") {
+      return [
+        mk("dmg_b", "仅人机伤害", 0.05, 50, 0.1),
+        mk("br_b", "仅人机爆炸半径", 0.1, 20, 0.1),
+        mk("bd_b", "仅人机爆炸伤害", 0.05, 50, 0.1),
+        mk("bi_b", "仅人机爆炸冲量", 0, 50, 0.1),
+      ].join("");
+    }
+    return [
+      mk("dmg_h", "真人伤害", 0.05, 50, 0.1),
+      mk("dmg_b", "人机伤害", 0.05, 50, 0.1),
+      mk("br_h", "真人爆径", 0.1, 20, 0.1),
+      mk("br_b", "人机爆径", 0.1, 20, 0.1),
+      mk("bd_h", "真人爆伤", 0.05, 50, 0.1),
+      mk("bd_b", "人机爆伤", 0.05, 50, 0.1),
+      mk("bi_h", "真人冲量", 0, 50, 0.1),
+      mk("bi_b", "人机冲量", 0, 50, 0.1),
+    ].join("");
+  }
+
+  function renderTuningTab() {
+    if (!S.tuningDraft) return;
+    if (!S.tuningNameMap.size && S.catalog) buildTuningCatalogIndex();
+    $("tuningEnabled").checked = !!S.tuningDraft.enabled;
+    updateTuningSaveBtn();
+
+    $("tuningGlobalCombatGrid").innerHTML = `
+      <div class="tuning-combat-header"><span>项目</span><span>真人倍率</span><span>人机倍率</span></div>
+      ${TUNING_COMBAT_PAIRS.map(([label, hk, bk, min, max, step]) => {
+        const hv = S.tuningDraft.global[hk] ?? 1;
+        const bv = S.tuningDraft.global[bk] ?? 1;
+        return `
+          <div class="tuning-combat-row" data-search="${esc((label + " " + hk + " " + bk).toLowerCase())}">
+            <span>${esc(label)}</span>
+            <input class="${!isNearOne(hv) ? "is-modified" : ""}" type="number" data-tuning-global="${hk}" value="${hv}" min="${min}" max="${max}" step="${step}">
+            <input class="${!isNearOne(bv) ? "is-modified" : ""}" type="number" data-tuning-global="${bk}" value="${bv}" min="${min}" max="${max}" step="${step}">
+          </div>`;
+      }).join("")}`;
+
+    $("tuningGlobalEbxGrid").innerHTML = TUNING_EBX_SPECS.map(([k, label, hint, min, max, step]) => {
+      const v = S.tuningDraft.global[k] ?? 1;
+      return `
+        <div class="field" data-search="${esc((label + " " + k).toLowerCase())}">
+          <div class="field-head"><span class="field-label">${esc(label)}</span><span class="cat-sub">${esc(hint)}</span></div>
+          <input class="${!isNearOne(v) ? "is-modified" : ""}" type="number" data-tuning-global="${k}" value="${v}" min="${min}" max="${max}" step="${step}">
+        </div>`;
+    }).join("");
+
+    document.querySelectorAll("[data-tuning-global]").forEach((el) => {
+      el.addEventListener("input", () => {
+        const val = Number(el.value);
+        S.tuningDraft.global[el.dataset.tuningGlobal] = val;
+        el.classList.toggle("is-modified", !isNearOne(val));
+        if (!isNearOne(val)) ensureTuningAutoEnabled();
+        S.tuningDirty = true;
+        updateTuningSaveBtn();
+      });
+    });
+
+    renderTuningWeaponCatalog();
+
+    const wList = S.tuningDraft.weapons || [];
+    const cntBadge = $("tuningWeaponRuleCount");
+    if (cntBadge) {
+      cntBadge.textContent = `已添加 ${wList.length} 条`;
+      cntBadge.className = "pill " + (wList.length ? "info" : "muted");
+    }
+
+    $("tuningWeaponsList").innerHTML = wList.length
+      ? wList.map((w, idx) => {
+          const niceName = lookupTuningTargetLabel(w.target);
+          return `
+          <div class="tuning-item" data-tw-card="${idx}">
+            <div class="tuning-item-head">
+              <div class="tuning-item-title">
+                <strong>${esc(niceName || w.target)}</strong>
+                ${niceName ? `<code>${esc(w.target)}</code>` : ""}
+                <select data-tw-idx="${idx}" data-tw-key="apply_to" class="compact-select">
+                  <option value="both" ${w.apply_to === "both" ? "selected" : ""}>真人与人机同步</option>
+                  <option value="human_only" ${w.apply_to === "human_only" ? "selected" : ""}>仅真人 (伤害/爆炸)</option>
+                  <option value="bot_only" ${w.apply_to === "bot_only" ? "selected" : ""}>仅人机 (伤害/爆炸)</option>
+                  <option value="split" ${w.apply_to === "split" ? "selected" : ""}>真人/人机分别设置</option>
+                </select>
+              </div>
+              <div class="row-gap">
+                <button class="btn sm ghost" data-tw-addfield="${idx}" title="为这把武器添加一条高级 TypeInfo 字段规则">＋自定义字段</button>
+                <button class="btn sm ghost" data-tw-zero="${idx}" title="把这把武器的所有倍率重置为 1">归 1</button>
+                <button class="btn sm danger" data-tw-del="${idx}">删除并还原</button>
+              </div>
+            </div>
+            <div>
+              <div class="tuning-sub-label">伤害与爆炸倍率（实时隔离）</div>
+              <div class="tuning-mini-grid">${renderWeaponCombatFields(w, idx)}</div>
+            </div>
+            <div>
+              <div class="tuning-sub-label">武器性能 EBX 倍率（自动备份原值）</div>
+              <div class="tuning-mini-grid">
+                ${[
+                  ["rof", "射速 (>1快)", 0.1, 20, 0.1],
+                  ["mag", "弹匣 (>1多)", 0.1, 50, 0.1],
+                  ["reload", "换弹 (<1快)", 0.1, 10, 0.1],
+                  ["overheat", "过热 (<1慢)", 0, 10, 0.1],
+                  ["recoil", "后坐 (<1稳)", 0, 10, 0.1],
+                  ["spread", "散布 (<1准)", 0, 10, 0.1],
+                  ["speed", "初速 (>1快)", 0.1, 10, 0.1],
+                  ["grav", "重力 (0无坠)", 0, 10, 0.1],
+                  ["drag", "阻力 (0无减)", 0, 10, 0.1],
+                ].map(([k, lbl, min, max, step]) => {
+                  const val = w[k] ?? 1;
+                  return `
+                  <label class="tuning-mini-field">
+                    <span>${lbl}</span>
+                    <input class="${!isNearOne(val) ? "is-modified" : ""}" type="number" data-tw-idx="${idx}" data-tw-key="${k}" value="${val}" min="${min}" max="${max}" step="${step}">
+                  </label>`;
+                }).join("")}
+              </div>
+            </div>
+          </div>`;
+        }).join("")
+      : `<div class="muted-note">尚未添加单武器规则。直接在上方搜索并点击任意武器即可添加，修改完数值后点右上角「应用并热同步」。</div>`;
+
+    $("tuningWeaponsList").querySelectorAll("[data-tw-idx]").forEach((el) => {
+      const handler = () => {
+        const i = Number(el.dataset.twIdx);
+        const k = el.dataset.twKey;
+        const row = S.tuningDraft.weapons[i];
+        if (!row) return;
+        if (k === "apply_to") {
+          row.apply_to = el.value;
+          if (row.apply_to === "human_only") { row.dmg_b = 1; row.br_b = 1; row.bd_b = 1; row.bi_b = 1; }
+          else if (row.apply_to === "bot_only") { row.dmg_h = 1; row.br_h = 1; row.bd_h = 1; row.bi_h = 1; }
+          else if (row.apply_to === "both") { row.dmg_b = row.dmg_h; row.br_b = row.br_h; row.bd_b = row.bd_h; row.bi_b = row.bi_h; }
+          S.tuningDirty = true;
+          renderTuningTab();
+          return;
+        }
+        const val = Number(el.value);
+        row[k] = val;
+        el.classList.toggle("is-modified", !isNearOne(val));
+        if (row.apply_to === "both") {
+          const pair = { dmg_h: "dmg_b", br_h: "br_b", bd_h: "bd_b", bi_h: "bi_b" }[k];
+          if (pair) row[pair] = val;
+        }
+        if (!isNearOne(val)) ensureTuningAutoEnabled();
+        S.tuningDirty = true;
+        updateTuningSaveBtn();
+      };
+      el.addEventListener("change", handler);
+      if (el.type === "number") el.addEventListener("input", handler);
+    });
+    $("tuningWeaponsList").querySelectorAll("[data-tw-zero]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const row = S.tuningDraft.weapons[Number(btn.dataset.twZero)];
+        if (!row) return;
+        for (const k of ["dmg_h", "dmg_b", "br_h", "br_b", "bd_h", "bd_b", "bi_h", "bi_b", "rof", "mag", "reload", "overheat", "recoil", "spread", "speed", "grav", "drag"]) row[k] = 1;
+        S.tuningDirty = true;
+        renderTuningTab();
+      });
+    });
+    $("tuningWeaponsList").querySelectorAll("[data-tw-addfield]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const row = S.tuningDraft.weapons[Number(btn.dataset.twAddfield)];
+        if (!row) return;
+        ensureTuningAutoEnabled();
+        S.tuningDraft.fields.push({ target: row.target, root_obj: "FiringFunctionData", path: "FireLogic.RateOfFire", op: "mul", value: 1.5 });
+        S.tuningDirty = true;
+        renderTuningTab();
+        $("tuningFieldsList").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+    });
+    $("tuningWeaponsList").querySelectorAll("[data-tw-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        S.tuningDraft.weapons.splice(Number(btn.dataset.twDel), 1);
+        S.tuningDirty = true;
+        renderTuningTab();
+      });
+    });
+
+    const fList = S.tuningDraft.fields || [];
+    $("tuningFieldsList").innerHTML = fList.length
+      ? `<div class="tuning-field-header"><span>目标武器 (* 或 ID)</span><span>根对象</span><span>字段路径 (点号分隔)</span><span>运算</span><span>数值</span><span>操作</span></div>` +
+        fList.map((f, idx) => `
+          <div class="tuning-field-row">
+            <input type="text" list="tuningTargetDatalist" data-tf-idx="${idx}" data-tf-key="target" value="${esc(f.target)}" placeholder="* 或 U_MP18_Factory">
+            <select data-tf-idx="${idx}" data-tf-key="root_obj">
+              ${TUNING_ROOT_OBJS.map((o) => `<option value="${o}" ${f.root_obj === o ? "selected" : ""}>${o}</option>`).join("")}
+            </select>
+            <input type="text" data-tf-idx="${idx}" data-tf-key="path" value="${esc(f.path)}" placeholder="如 FireLogic.RateOfFire">
+            <select data-tf-idx="${idx}" data-tf-key="op">
+              <option value="mul" ${f.op === "mul" ? "selected" : ""}>乘 (mul)</option>
+              <option value="set" ${f.op === "set" ? "selected" : ""}>设 (set)</option>
+            </select>
+            <input type="number" step="any" data-tf-idx="${idx}" data-tf-key="value" value="${f.value}">
+            <button class="btn sm danger" data-tf-del="${idx}">删</button>
+          </div>`).join("")
+      : `<div class="muted-note">暂无自定义 TypeInfo 字段规则。可点击上方快捷示例或「添加字段规则」。</div>`;
+
+    $("tuningFieldsList").querySelectorAll("[data-tf-idx]").forEach((el) => {
+      const handler = () => {
+        const i = Number(el.dataset.tfIdx);
+        const k = el.dataset.tfKey;
+        if (!S.tuningDraft.fields[i]) return;
+        S.tuningDraft.fields[i][k] = k === "value" ? Number(el.value) : el.value.trim();
+        S.tuningDirty = true;
+        updateTuningSaveBtn();
+      };
+      el.addEventListener("change", handler);
+      if (el.tagName === "INPUT") el.addEventListener("input", handler);
+    });
+    $("tuningFieldsList").querySelectorAll("[data-tf-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        S.tuningDraft.fields.splice(Number(btn.dataset.tfDel), 1);
+        S.tuningDirty = true;
+        renderTuningTab();
+      });
+    });
+  }
+
   async function refreshRawLogs() {
     try {
       const data = await api("/api/logs");
@@ -764,6 +1236,7 @@
     renderMatchTab();
     renderCombatTab();
     renderRulesTab();
+    renderTuningTab();
     renderBackupsAndPresets();
     updateSaveBar();
   }
@@ -771,6 +1244,8 @@
   function applyLoadedState(state) {
     S.state = state;
     S.draft = deepClone(state.config);
+    S.tuningDraft = deepClone(state.tuning || { enabled: false, global: {}, weapons: [], fields: [] });
+    S.tuningDirty = false;
     S.namesDraft = [...(state.bot_names || [])];
     S.namesDirty = false;
     S.lastKnownMtime = state.config_mtime || 0;
@@ -914,6 +1389,94 @@
     for (const id of ["launchProtonPath", "launchDataPath", "launchServerIp"]) {
       $(id).addEventListener("input", refreshLaunchCommands);
     }
+
+    // Runtime Numerical Tuning controls
+    $("tuningEnabled").addEventListener("change", (e) => {
+      if (!S.tuningDraft) return;
+      S.tuningDraft.enabled = e.target.checked;
+      S.tuningDirty = true;
+      updateTuningSaveBtn();
+    });
+    $("btnResetGlobalCombat").addEventListener("click", () => {
+      if (!S.tuningDraft) return;
+      for (const [, hk, bk] of TUNING_COMBAT_PAIRS) {
+        S.tuningDraft.global[hk] = 1;
+        S.tuningDraft.global[bk] = 1;
+      }
+      S.tuningDirty = true;
+      renderTuningTab();
+    });
+    $("btnResetGlobalEbx").addEventListener("click", () => {
+      if (!S.tuningDraft) return;
+      for (const [k] of TUNING_EBX_SPECS) S.tuningDraft.global[k] = 1;
+      S.tuningDirty = true;
+      renderTuningTab();
+    });
+    $("btnToggleWeaponCatalog").addEventListener("click", () => {
+      S.tuningCatalogOpen = !S.tuningCatalogOpen;
+      renderTuningWeaponCatalog();
+    });
+    $("tuningWeaponSearch").addEventListener("input", () => {
+      if (!S.tuningCatalogOpen) S.tuningCatalogOpen = true;
+      renderTuningWeaponCatalog();
+    });
+    $("tuningWeaponMode").addEventListener("change", () => {
+      if (!S.tuningCatalogOpen) S.tuningCatalogOpen = true;
+      renderTuningWeaponCatalog();
+    });
+    $("btnAddWeaponRule").addEventListener("click", () => {
+      const target = $("tuningWeaponCustom").value.trim();
+      if (!target) { toast("请在左侧搜索点击武器，或在此输入武器 ID", true); return; }
+      $("tuningWeaponCustom").value = "";
+      addOrFocusWeaponRule(target);
+    });
+    $("tuningWeaponCustom").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); $("btnAddWeaponRule").click(); }
+    });
+    $("btnAddFieldRule").addEventListener("click", () => {
+      ensureTuningAutoEnabled();
+      S.tuningDraft.fields.push({ target: "*", root_obj: "FiringFunctionData", path: "FireLogic.RateOfFire", op: "mul", value: 1.5 });
+      S.tuningDirty = true;
+      renderTuningTab();
+    });
+    document.querySelectorAll("[data-field-sample]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [target, root_obj, path, op, value] = btn.dataset.fieldSample.split(",");
+        ensureTuningAutoEnabled();
+        S.tuningDraft.fields.push({ target, root_obj, path, op, value: Number(value) });
+        S.tuningDirty = true;
+        renderTuningTab();
+        toast("已添加示例规则，点击「应用并热同步」生效");
+      });
+    });
+    $("btnTuningSave").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/tuning/save", { method: "POST", body: JSON.stringify({ tuning: S.tuningDraft }) });
+        S.state = res.state;
+        S.tuningDraft = deepClone(res.tuning);
+        S.tuningDirty = false;
+        renderTuningTab();
+        renderBackupsAndPresets();
+        toast(res.tuning.enabled
+          ? "数值热改已写入 bf1bot_tuning.cfg（双端 1 秒内热同步，删规则自动还原原值）"
+          : "已保存（当前未勾选「启用数值热改」，游戏保持原版数值）");
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+    $("btnTuningReset").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/tuning/reset", { method: "POST", body: "{}" });
+        S.state = res.state;
+        S.tuningDraft = deepClone(res.tuning);
+        S.tuningDirty = false;
+        renderTuningTab();
+        renderBackupsAndPresets();
+        toast("已清空规则并触发双端瞬间无损还原原版数值");
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
 
     // Logs & Preview & Presets
     $("logFileSelect").addEventListener("change", refreshRawLogs);
