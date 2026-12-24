@@ -1,0 +1,157 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bf-base: #0b0e12;
+  --color-bf-panel: #12161c;
+  --color-bf-elevated: #181e26;
+  --color-bf-hover: #202833;
+  --color-bf-line: #28313d;
+  --color-bf-brass: #d99b38;
+  --color-bf-brass-bright: #efb452;
+  --color-bf-ok: #3fb950;
+  --color-bf-warn: #d29922;
+  --color-bf-danger: #e5534b;
+  --color-bf-info: #58a6ff;
+  --color-bf-text: #e6edf3;
+  --color-bf-muted: #8b949e;
+  --font-sans: system-ui, -apple-system, "Noto Sans CJK SC", "PingFang SC", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", "Cascadia Code", SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html, body {
+    height: 100%;
+    margin: 0;
+    background-color: var(--color-bf-base);
+    color: var(--color-bf-text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+
+  /* Subtle dark tactical scrollbars */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0d1117;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #28313d;
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #3b4758;
+  }
+}
+
+/* Custom utility classes for BF1 tactical industrial feel */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.bf-card {
+  background-color: var(--color-bf-panel);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 0.625rem;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px rgba(0, 0, 0, 0.25);
+}
+
+.bf-surface {
+  background-color: var(--color-bf-elevated);
+  border: 1px solid var(--color-bf-line);
+  border-radius: 0.5rem;
+}
+
+.bf-input {
+  background-color: #0e1218;
+  border: 1px solid #28313d;
+  color: #e6edf3;
+  border-radius: 0.425rem;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.bf-input:focus {
+  outline: none;
+  border-color: rgba(217, 155, 56, 0.7);
+  box-shadow: 0 0 0 2px rgba(217, 155, 56, 0.18);
+}
+
+.bf-dirty {
+  position: relative;
+  border-color: rgba(217, 155, 56, 0.42) !important;
+  background-color: rgba(217, 155, 56, 0.045);
+}
+
+.bf-dirty::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2.5px;
+  border-radius: 2px;
+  background-color: #d99b38;
+}
+
+.bf-flash {
+  animation: bfFlash 1.4s ease-out;
+}
+
+@keyframes bfFlash {
+  0% {
+    box-shadow: 0 0 0 2px rgba(239, 180, 82, 0.9), 0 0 24px rgba(217, 155, 56, 0.35);
+    border-color: #efb452;
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(239, 180, 82, 0);
+  }
+}
+
+/* Custom tactical range input */
+input[type="range"].bf-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 999px;
+  background: #252e3a;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].bf-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #d99b38;
+  border: 2px solid #0b0e12;
+  box-shadow: 0 0 0 1px rgba(239, 180, 82, 0.55);
+  transition: transform 100ms ease, background-color 100ms ease;
+}
+
+input[type="range"].bf-range::-webkit-slider-thumb:hover {
+  background: #efb452;
+  transform: scale(1.12);
+}
+
+input[type="range"].bf-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #d99b38;
+  border: 2px solid #0b0e12;
+  box-shadow: 0 0 0 1px rgba(239, 180, 82, 0.55);
+}

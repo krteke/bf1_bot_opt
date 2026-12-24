@@ -13,3 +13,7 @@ zig-out/
 .DS_Store
 .vscode/
 .idea/
+
+# Frontend (built on demand via `zig build ui`)
+node_modules/
+dist/

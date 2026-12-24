@@ -2,15 +2,15 @@
 //! Static web UI & equipment catalogs are embedded via `@embedFile`; live SHM sync shares `shared/shm.zig`.
 
 const std = @import("std");
-const assets = @import("assets");
+const ui_assets = @import("ui_assets");
 const schema = @import("schema.zig");
 const config_store = @import("config_store.zig");
 const live_sync = @import("live_sync.zig");
 const tuning_store = @import("tuning_store.zig");
 
-const INDEX_HTML = assets.index_html;
-const STYLES_CSS = assets.styles_css;
-const APP_JS = assets.app_js;
+const INDEX_HTML = ui_assets.index_html;
+const APP_CSS = ui_assets.app_css;
+const APP_JS = ui_assets.app_js;
 
 const DEFAULT_PORT: u16 = 18765;
 const MAX_BODY: usize = 512 * 1024;
@@ -247,8 +247,8 @@ fn handleRequestInner(app: *AppState, arena: std.mem.Allocator, req: *std.http.S
             if (std.mem.eql(u8, path, "/") or std.mem.eql(u8, path, "/index.html")) {
                 sendStatic(req, "text/html; charset=utf-8", INDEX_HTML);
                 return;
-            } else if (std.mem.eql(u8, path, "/styles.css")) {
-                sendStatic(req, "text/css; charset=utf-8", STYLES_CSS);
+            } else if (std.mem.eql(u8, path, "/app.css") or std.mem.eql(u8, path, "/styles.css")) {
+                sendStatic(req, "text/css; charset=utf-8", APP_CSS);
                 return;
             } else if (std.mem.eql(u8, path, "/app.js")) {
                 sendStatic(req, "application/javascript; charset=utf-8", APP_JS);

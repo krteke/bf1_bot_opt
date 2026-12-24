@@ -1,0 +1,981 @@
+import type {
+  CatalogItem,
+  TuningFieldOp,
+  TuningFieldRule,
+  TuningGlobal,
+  TuningRootObj,
+  TuningWeaponRule,
+} from './types';
+
+export type WeaponArchetypeId =
+  | 'ballistic_std'
+  | 'ballistic_overheat'
+  | 'ballistic_shotgun'
+  | 'ballistic_bolt'
+  | 'flamethrower'
+  | 'dual_mode'
+  | 'explosive_launcher'
+  | 'grenade_flare'
+  | 'deployable_pack'
+  | 'melee'
+  | 'gadget_utility';
+
+export type WeaponChannelKey =
+  | 'dmg_h'
+  | 'dmg_b'
+  | 'br_h'
+  | 'br_b'
+  | 'bd_h'
+  | 'bd_b'
+  | 'bi_h'
+  | 'bi_b'
+  | 'rof'
+  | 'mag'
+  | 'reload'
+  | 'overheat'
+  | 'recoil'
+  | 'spread'
+  | 'speed'
+  | 'grav'
+  | 'drag';
+
+export interface EbxChannelSpec {
+  key: 'rof' | 'mag' | 'reload' | 'overheat' | 'recoil' | 'spread' | 'speed' | 'grav' | 'drag';
+  globalKey: keyof TuningGlobal;
+  label: string;
+  hint: string;
+  min: number;
+  max: number;
+  sliderMax: number;
+  step: number;
+}
+
+export const EBX_CHANNELS: EbxChannelSpec[] = [
+  { key: 'rof', globalKey: 'rof_mult', label: '射速倍率', hint: '>1 更快', min: 0.1, max: 20, sliderMax: 5, step: 0.05 },
+  { key: 'mag', globalKey: 'mag_mult', label: '弹匣 / 携带量', hint: '>1 更多', min: 0.1, max: 50, sliderMax: 5, step: 0.1 },
+  { key: 'reload', globalKey: 'reload_mult', label: '换弹时间', hint: '<1 更快', min: 0.1, max: 10, sliderMax: 3, step: 0.05 },
+  { key: 'overheat', globalKey: 'overheat_mult', label: '过热热量', hint: '<1 更难过热', min: 0, max: 10, sliderMax: 3, step: 0.05 },
+  { key: 'recoil', globalKey: 'recoil_mult', label: '后坐力', hint: '<1 更稳', min: 0, max: 10, sliderMax: 3, step: 0.05 },
+  { key: 'spread', globalKey: 'spread_mult', label: '散布精度', hint: '<1 更准', min: 0, max: 10, sliderMax: 3, step: 0.05 },
+  { key: 'speed', globalKey: 'speed_mult', label: '弹丸初速', hint: '>1 更快', min: 0.1, max: 10, sliderMax: 4, step: 0.05 },
+  { key: 'grav', globalKey: 'gravity_mult', label: '弹丸重力', hint: '0 无下坠', min: 0, max: 10, sliderMax: 3, step: 0.05 },
+  { key: 'drag', globalKey: 'drag_mult', label: '空气阻力', hint: '0 无减速', min: 0, max: 10, sliderMax: 3, step: 0.05 },
+];
+
+export const EBX_CHANNEL_MAP = Object.fromEntries(
+  EBX_CHANNELS.map((c) => [c.key, c]),
+) as Record<EbxChannelSpec['key'], EbxChannelSpec>;
+
+export interface SpecialReflectField {
+  id: string;
+  label: string;
+  desc: string;
+  root_obj: TuningRootObj;
+  path: string;
+  op: TuningFieldOp;
+  kind: 'mult' | 'bool_toggle';
+  /** For `mult`: default is 1. For `bool_toggle`: `onValue` is written when toggled ON (e.g. 0 to disable bipod requirement, 1 to enable InstantHit). */
+  onValue?: number;
+  min?: number;
+  max?: number;
+  sliderMax?: number;
+  step?: number;
+  hint?: string;
+}
+
+export interface WeaponProfile {
+  archetype: WeaponArchetypeId;
+  badge: string;
+  tagline: string;
+  notice?: string;
+  showDamage: boolean;
+  showBlast: boolean;
+  ebxKeys: EbxChannelSpec['key'][];
+  ebxLabels?: Partial<Record<EbxChannelSpec['key'], { label?: string; hint?: string }>>;
+  specialFields: SpecialReflectField[];
+}
+
+export const TUNING_ROOT_OBJS: TuningRootObj[] = [
+  'WeaponFiringData',
+  'FiringFunctionData',
+  'GunSwayData',
+  'BulletEntityData',
+  'ExplosionEntityData',
+  'SoldierWeaponData',
+];
+
+const FIELD_DEPLOY_TIME: SpecialReflectField = {
+  id: 'deploy_time',
+  label: '掏枪时间倍率',
+  desc: 'WeaponFiringData.DeployTime（<1 掏枪更快）',
+  root_obj: 'WeaponFiringData',
+  path: 'DeployTime',
+  op: 'mul',
+  kind: 'mult',
+  min: 0.1,
+  max: 5,
+  sliderMax: 2.5,
+  step: 0.05,
+  hint: '<1 更快',
+};
+
+const FIELD_FALLOFF_START: SpecialReflectField = {
+  id: 'falloff_start',
+  label: '伤害衰减起始距离',
+  desc: 'BulletEntityData.DamageFalloffStartDistance（>1 延长满伤距离）',
+  root_obj: 'BulletEntityData',
+  path: 'DamageFalloffStartDistance',
+  op: 'mul',
+  kind: 'mult',
+  min: 0.1,
+  max: 10,
+  sliderMax: 4,
+  step: 0.1,
+  hint: '>1 衰减更晚',
+};
+
+const FIELD_FALLOFF_END: SpecialReflectField = {
+  id: 'falloff_end',
+  label: '伤害衰减终止距离',
+  desc: 'BulletEntityData.DamageFalloffEndDistance',
+  root_obj: 'BulletEntityData',
+  path: 'DamageFalloffEndDistance',
+  op: 'mul',
+  kind: 'mult',
+  min: 0.1,
+  max: 10,
+  sliderMax: 4,
+  step: 0.1,
+  hint: '>1 衰减更缓',
+};
+
+const FIELD_BOLT_TIME: SpecialReflectField = {
+  id: 'bolt_time',
+  label: '拉栓动作时长',
+  desc: 'FiringFunctionData.FireLogic.BoltAction.BoltActionTime（<1 拉栓更快）',
+  root_obj: 'FiringFunctionData',
+  path: 'FireLogic.BoltAction.BoltActionTime',
+  op: 'mul',
+  kind: 'mult',
+  min: 0.1,
+  max: 5,
+  sliderMax: 2.5,
+  step: 0.05,
+  hint: '<1 更快',
+};
+
+const FIELD_NO_BIPOD: SpecialReflectField = {
+  id: 'no_bipod',
+  label: '免架枪站立开火',
+  desc: 'SoldierWeaponData.SupportIsRequiredForShooting = 0（允许移动或站立直接开火）',
+  root_obj: 'SoldierWeaponData',
+  path: 'SupportIsRequiredForShooting',
+  op: 'set',
+  kind: 'bool_toggle',
+  onValue: 0,
+};
+
+const FIELD_INSTANT_HIT: SpecialReflectField = {
+  id: 'instant_hit',
+  label: '激光瞬时命中 (Hitscan)',
+  desc: 'BulletEntityData.InstantHit = 1（取消弹道飞行延迟）',
+  root_obj: 'BulletEntityData',
+  path: 'InstantHit',
+  op: 'set',
+  kind: 'bool_toggle',
+  onValue: 1,
+};
+
+const FIELD_AUTO_REPLENISH: SpecialReflectField = {
+  id: 'auto_replenish',
+  label: '自动补给冷却时长',
+  desc: 'FiringFunctionData.Ammo.AutoReplenishDelay（<1 补给更快）',
+  root_obj: 'FiringFunctionData',
+  path: 'Ammo.AutoReplenishDelay',
+  op: 'mul',
+  kind: 'mult',
+  min: 0.05,
+  max: 5,
+  sliderMax: 3,
+  step: 0.05,
+  hint: '<1 更快',
+};
+
+const SHOTGUN_PATTERNS = [
+  'remingtonm10',
+  'winchester1897',
+  'winchesterm1897',
+  'browninga5',
+  'sjogren',
+  'sjorgren',
+  'remingtonmodel1900',
+  'model1900',
+  'sawnoffshotgun',
+];
+
+const SUPPORT_LMG_FAMILIES = new Set([
+  'lewisgun',
+  'hotchkissm1909',
+  'madsenmg',
+  'mg15na',
+  'barm1918',
+  'huotautomatic',
+  'chauchat',
+  'parabellummg14',
+  'perinomodel1908',
+  'browningm1917',
+  'mg0818',
+]);
+
+const SCOUT_BOLT_FAMILIES = new Set([
+  'smle',
+  'gewehr98',
+  'gewehrm95',
+  'springfieldm1903',
+  'russian1895',
+  'martinihenry',
+  'lebel1886',
+  'mosinnagant',
+  'vetterlivitali',
+  'type38arisaka',
+  'carcanom91',
+  'rossmkiii',
+  'enfield1917',
+]);
+
+export function resolveWeaponProfile(target: string, meta?: CatalogItem): WeaponProfile {
+  const id = target.trim();
+  const low = id.toLowerCase();
+  const grp = (meta?.group || '').toLowerCase();
+
+  // 1. Wex Flamethrower
+  if (low.includes('flamethrower')) {
+    return {
+      archetype: 'flamethrower',
+      badge: '喷火器原型',
+      tagline: '火焰喷射距离、落地残火与持续灼烧区域（无空气阻力/后坐）',
+      showDamage: true,
+      showBlast: false,
+      ebxKeys: ['rof', 'mag', 'overheat', 'speed', 'grav'],
+      ebxLabels: {
+        mag: { label: '燃料容量', hint: '>1 更耐用' },
+        speed: { label: '喷射初速', hint: '>1 射得更远' },
+        grav: { label: '火焰重力弧度', hint: '0 直线喷射' },
+      },
+      specialFields: [
+        {
+          id: 'flame_ttl',
+          label: '火焰存活时间 / 射程',
+          desc: 'FlameProjectileEntityData.TimeToLive（与初速共同决定最远喷火距离）',
+          root_obj: 'BulletEntityData',
+          path: 'TimeToLive',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 6,
+          sliderMax: 3.5,
+          step: 0.1,
+          hint: '>1 射程更远',
+        },
+        {
+          id: 'flame_radius',
+          label: '火焰铺开 / 互斥半径',
+          desc: 'FlameProjectileEntityData.ImpactFlame.ExclusiveRadius',
+          root_obj: 'BulletEntityData',
+          path: 'ImpactFlame.ExclusiveRadius',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 6,
+          sliderMax: 3.5,
+          step: 0.1,
+          hint: '>1 覆盖更宽',
+        },
+        {
+          id: 'flame_linger',
+          label: '地面残火持续时长',
+          desc: 'FlameProjectileEntityData.ImpactFlame.TimeToLive',
+          root_obj: 'BulletEntityData',
+          path: 'ImpactFlame.TimeToLive',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 8,
+          sliderMax: 4,
+          step: 0.1,
+          hint: '>1 烧得更久',
+        },
+        {
+          id: 'flame_aoe_radius',
+          label: '持续灼烧伤害半径',
+          desc: 'ImpactFlame.DamageOverTime.AoERadius',
+          root_obj: 'BulletEntityData',
+          path: 'ImpactFlame.DamageOverTime.AoERadius',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 6,
+          sliderMax: 3.5,
+          step: 0.1,
+          hint: '>1 灼烧圈更大',
+        },
+        {
+          id: 'flame_aoe_dur',
+          label: '区域燃烧时长',
+          desc: 'ImpactFlame.DamageOverTime.AoEDuration',
+          root_obj: 'BulletEntityData',
+          path: 'ImpactFlame.DamageOverTime.AoEDuration',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 8,
+          sliderMax: 4,
+          step: 0.1,
+          hint: '>1 持续更久',
+        },
+        {
+          id: 'flame_dot_dmg',
+          label: '每跳灼烧伤害',
+          desc: 'ImpactFlame.DamageOverTime.DamageOverTime.DoTTickDamage',
+          root_obj: 'BulletEntityData',
+          path: 'ImpactFlame.DamageOverTime.DamageOverTime.DoTTickDamage',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 10,
+          sliderMax: 4,
+          step: 0.1,
+          hint: '>1 灼烧更疼',
+        },
+        {
+          id: 'flame_probe_interval',
+          label: '火焰探测间隔',
+          desc: 'FlameThrowerWeaponData.FlameProbeInterval（<1 火焰判定更密集）',
+          root_obj: 'SoldierWeaponData',
+          path: 'CustomWeaponType.FlameProbeInterval',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 3,
+          sliderMax: 2,
+          step: 0.05,
+          hint: '<1 更密集',
+        },
+      ],
+    };
+  }
+
+  // 2. Dual-mode / dual-magazine weapons (Burton LMR, General Liu, M1903 Experimental)
+  if (
+    low.includes('winchesterburton') ||
+    low === 'burtonlmr' ||
+    low.includes('generalliu') ||
+    low.includes('pedersen')
+  ) {
+    const isBoltAlt = low.includes('generalliu') || low.includes('pedersen');
+    return {
+      archetype: 'dual_mode',
+      badge: '双模式 / 双弹匣',
+      tagline: low.includes('burton')
+        ? '双弹匣切换（常规弹 + 燃烧弹）'
+        : '半自动 / 栓动双射击模式',
+      notice:
+        'Phase A 下修改作用于主射击模式与伤害/爆炸钩子；波顿燃烧弹及副模式修饰器（WeaponModifierData[]）独立切换将在 Phase B 补齐。',
+      showDamage: true,
+      showBlast: false,
+      ebxKeys: ['rof', 'mag', 'reload', 'recoil', 'spread', 'speed', 'grav', 'drag'],
+      specialFields: isBoltAlt
+        ? [FIELD_BOLT_TIME, FIELD_DEPLOY_TIME, FIELD_FALLOFF_START]
+        : [FIELD_DEPLOY_TIME, FIELD_FALLOFF_START, FIELD_FALLOFF_END],
+    };
+  }
+
+  // 3. Melee (Trench Raider Royal Club / Grenade Club)
+  if (low === 'u_royalclub' || low === 'u_grenadeclub' || low.includes('club')) {
+    return {
+      archetype: 'melee',
+      badge: '近战武器',
+      tagline: '近战伤害、挥舞速率与击飞冲量（隐藏弹道与弹匣项）',
+      showDamage: true,
+      showBlast: false,
+      ebxKeys: ['rof'],
+      ebxLabels: { rof: { label: '挥舞速率', hint: '>1 挥得更快' } },
+      specialFields: [
+        {
+          id: 'melee_impulse',
+          label: '击飞冲量',
+          desc: 'MeleeWeaponData.KillingBlowImpulse',
+          root_obj: 'SoldierWeaponData',
+          path: 'CustomWeaponType.KillingBlowImpulse',
+          op: 'mul',
+          kind: 'mult',
+          min: 0,
+          max: 10,
+          sliderMax: 5,
+          step: 0.1,
+          hint: '>1 飞得更远',
+        },
+        FIELD_DEPLOY_TIME,
+      ],
+    };
+  }
+
+  // 4. Deployable Explosive Packs (Dynamite, AT Mine, Limpet, TripWire)
+  if (
+    low.includes('dynamite') ||
+    low.includes('atmine') ||
+    low.includes('limpet') ||
+    low.includes('tripwire')
+  ) {
+    const special: SpecialReflectField[] = [
+      {
+        id: 'pack_max_count',
+        label: '最大同时布设数',
+        desc: 'ExplosionPackEntityData.MaxCount（地图上可同时存在的数量）',
+        root_obj: 'BulletEntityData',
+        path: 'MaxCount',
+        op: 'mul',
+        kind: 'mult',
+        min: 0.5,
+        max: 10,
+        sliderMax: 5,
+        step: 0.5,
+        hint: '>1 铺更多',
+      },
+      FIELD_AUTO_REPLENISH,
+    ];
+    if (low.includes('dynamite')) {
+      special.unshift({
+        id: 'dynamite_range',
+        label: '遥控引爆距离',
+        desc: 'DetonatedWeaponData.Range',
+        root_obj: 'SoldierWeaponData',
+        path: 'CustomWeaponType.Range',
+        op: 'mul',
+        kind: 'mult',
+        min: 0.2,
+        max: 10,
+        sliderMax: 5,
+        step: 0.1,
+        hint: '>1 遥控更远',
+      });
+    }
+    return {
+      archetype: 'deployable_pack',
+      badge: '布设爆破物',
+      tagline: '爆炸威力、同时布设上限与投掷距离',
+      showDamage: true,
+      showBlast: true,
+      ebxKeys: ['mag', 'speed', 'grav'],
+      ebxLabels: {
+        mag: { label: '携带数量', hint: '>1 带更多' },
+        speed: { label: '投掷初速', hint: '>1 丢更远' },
+      },
+      specialFields: special,
+    };
+  }
+
+  // 5. Grenades & Flare Guns
+  if (
+    low.includes('flaregun') ||
+    low.includes('grenade') ||
+    low.includes('incendiary') ||
+    low.includes('germanstick') ||
+    low.includes('russianbox') ||
+    grp.includes('手榴弹')
+  ) {
+    const isFlare = low.includes('flaregun');
+    const special: SpecialReflectField[] = [
+      {
+        id: 'grenade_ttl',
+        label: isFlare ? '信号弹持续燃烧时长' : '手雷引信 / 存活时长',
+        desc: 'ProjectileEntityData.TimeToLive',
+        root_obj: 'BulletEntityData',
+        path: 'TimeToLive',
+        op: 'mul',
+        kind: 'mult',
+        min: 0.1,
+        max: 6,
+        sliderMax: 3,
+        step: 0.1,
+        hint: isFlare ? '>1 点亮更久' : '<1 更快炸',
+      },
+      {
+        id: 'grenade_bounce',
+        label: '碰撞弹跳系数',
+        desc: 'GrenadeEntityData.CollisionSpeedMultiplier（0 落地不弹）',
+        root_obj: 'BulletEntityData',
+        path: 'CollisionSpeedMultiplier',
+        op: 'mul',
+        kind: 'mult',
+        min: 0,
+        max: 4,
+        sliderMax: 2.5,
+        step: 0.1,
+        hint: '0 不弹跳',
+      },
+      FIELD_AUTO_REPLENISH,
+    ];
+    if (isFlare) {
+      special.unshift({
+        id: 'flare_range',
+        label: '信号枪侦察半径',
+        desc: 'FlareEntityData.FlareRange（点亮小地图敌人的覆盖半径）',
+        root_obj: 'BulletEntityData',
+        path: 'FlareRange',
+        op: 'mul',
+        kind: 'mult',
+        min: 0.2,
+        max: 8,
+        sliderMax: 4,
+        step: 0.1,
+        hint: '>1 侦察范围更大',
+      });
+    }
+    return {
+      archetype: 'grenade_flare',
+      badge: isFlare ? '信号枪' : '投掷手雷',
+      tagline: isFlare
+        ? '侦察半径、燃烧时长与弹道轨迹'
+        : '爆炸威力、引信时长、弹跳系数与投掷速度',
+      showDamage: true,
+      showBlast: !isFlare || low.includes('elite'),
+      ebxKeys: ['mag', 'speed', 'grav'],
+      ebxLabels: {
+        mag: { label: '携带数量', hint: '>1 带更多' },
+        speed: { label: '发射 / 投掷初速', hint: '>1 丢更远' },
+      },
+      specialFields: special,
+    };
+  }
+
+  // 6. Explosive Launchers (AT/AA Rocket Gun, Martini GL, Rifle Grenades, Crossbow, Mortar)
+  if (
+    low.includes('breechgun') ||
+    low.includes('martinigrenadelauncher') ||
+    low.includes('_rgl_') ||
+    low.includes('crossbow') ||
+    low.includes('mortar')
+  ) {
+    const special: SpecialReflectField[] = [FIELD_AUTO_REPLENISH, FIELD_DEPLOY_TIME];
+    if (low.includes('breechgun')) {
+      special.unshift(FIELD_NO_BIPOD);
+    }
+    if (low.includes('breechgun_flak')) {
+      special.unshift({
+        id: 'flak_prox_radius',
+        label: '防空近炸触发半径',
+        desc: 'BulletEntityData.VehicleDetonationRadius（对飞机/载具的空爆近炸半径）',
+        root_obj: 'BulletEntityData',
+        path: 'VehicleDetonationRadius',
+        op: 'mul',
+        kind: 'mult',
+        min: 0.2,
+        max: 8,
+        sliderMax: 4,
+        step: 0.1,
+        hint: '>1 更容易空爆',
+      });
+    }
+    return {
+      archetype: 'explosive_launcher',
+      badge: '爆破发射器',
+      tagline: '直击与爆炸半径/伤害/冲量、装填速度与抛物弹道',
+      showDamage: true,
+      showBlast: true,
+      ebxKeys: ['mag', 'reload', 'speed', 'grav'],
+      ebxLabels: {
+        mag: { label: '备弹 / 装弹量', hint: '>1 更多' },
+      },
+      specialFields: special,
+    };
+  }
+
+  // 7. Utility Gadgets (MedicBag, Bandages, AmmoCrate, AmmoPouch, Syringe, Wrench, Periscope, Shield, Decoy, SpawnBeacon)
+  if (
+    low.includes('medicbag') ||
+    low.includes('bandages') ||
+    low.includes('ammocrate') ||
+    low.includes('ammopouch') ||
+    low.includes('syringe') ||
+    low.includes('wrench') ||
+    low.includes('periscope') ||
+    low.includes('spawnbeacon') ||
+    low === 'u_shield' ||
+    low.includes('decoy')
+  ) {
+    const special: SpecialReflectField[] = [];
+    let ebxKeys: EbxChannelSpec['key'][] = ['mag'];
+    let showDamage = false;
+    let tagline = '战术辅助装备专属参数（已隐藏所有无关枪械通道）';
+
+    if (low.includes('medicbag')) {
+      tagline = '医疗箱治疗半径、回血速度与同时部署上限';
+      special.push(
+        {
+          id: 'med_radius',
+          label: '医疗箱覆盖半径',
+          desc: 'SupplySphereEntityData.SupplyData.Healing.Radius',
+          root_obj: 'BulletEntityData',
+          path: 'SupplyData.Healing.Radius',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 8,
+          sliderMax: 4,
+          step: 0.1,
+          hint: '>1 范围更大',
+        },
+        {
+          id: 'med_speed',
+          label: '每秒回血速率',
+          desc: 'SupplySphereEntityData.SupplyData.Healing.SupplyIncSpeed',
+          root_obj: 'BulletEntityData',
+          path: 'SupplyData.Healing.SupplyIncSpeed',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 10,
+          sliderMax: 4,
+          step: 0.1,
+          hint: '>1 回血更快',
+        },
+        {
+          id: 'med_max',
+          label: '同时部署上限',
+          desc: 'ExplosionPackEntityData.MaxCount',
+          root_obj: 'BulletEntityData',
+          path: 'MaxCount',
+          op: 'mul',
+          kind: 'mult',
+          min: 1,
+          max: 8,
+          sliderMax: 4,
+          step: 1,
+          hint: '>1 放多个',
+        },
+      );
+    } else if (low.includes('ammocrate')) {
+      tagline = '弹药箱补给半径、补弹速度与同时部署上限';
+      special.push(
+        {
+          id: 'ammo_radius',
+          label: '弹药箱补给半径',
+          desc: 'SupplySphereEntityData.SupplyData.Ammo.Radius',
+          root_obj: 'BulletEntityData',
+          path: 'SupplyData.Ammo.Radius',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 8,
+          sliderMax: 4,
+          step: 0.1,
+          hint: '>1 范围更大',
+        },
+        {
+          id: 'ammo_speed',
+          label: '弹药补给速率',
+          desc: 'SupplySphereEntityData.SupplyData.Ammo.SupplyIncSpeed',
+          root_obj: 'BulletEntityData',
+          path: 'SupplyData.Ammo.SupplyIncSpeed',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 10,
+          sliderMax: 4,
+          step: 0.1,
+          hint: '>1 补弹更快',
+        },
+        {
+          id: 'ammo_max',
+          label: '同时部署上限',
+          desc: 'ExplosionPackEntityData.MaxCount',
+          root_obj: 'BulletEntityData',
+          path: 'MaxCount',
+          op: 'mul',
+          kind: 'mult',
+          min: 1,
+          max: 8,
+          sliderMax: 4,
+          step: 1,
+          hint: '>1 放多个',
+        },
+      );
+    } else if (low.includes('syringe')) {
+      tagline = '医疗针筒复活间隔、蓄力时长与扎敌伤害';
+      showDamage = true;
+      ebxKeys = [];
+      special.push(
+        {
+          id: 'defib_cd',
+          label: '复活冷却时间',
+          desc: 'DefibrillatorWeaponData.DefibActionCooldownTime（<1 连续救人更快）',
+          root_obj: 'SoldierWeaponData',
+          path: 'CustomWeaponType.DefibActionCooldownTime',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.05,
+          max: 4,
+          sliderMax: 2,
+          step: 0.05,
+          hint: '<1 冷却更短',
+        },
+        {
+          id: 'defib_atk',
+          label: '施救动作耗时',
+          desc: 'DefibrillatorWeaponData.AttackTime',
+          root_obj: 'SoldierWeaponData',
+          path: 'CustomWeaponType.AttackTime',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.1,
+          max: 4,
+          sliderMax: 2,
+          step: 0.05,
+          hint: '<1 动作更快',
+        },
+      );
+    } else if (low.includes('wrench')) {
+      tagline = '维修工具过热抑制、冷却充能速率与近战伤害';
+      showDamage = true;
+      ebxKeys = ['overheat'];
+      special.push({
+        id: 'repair_recharge',
+        label: '维修充能 / 冷却速度',
+        desc: 'RepairToolWeaponData.RechargeSpeed（>1 恢复更快）',
+        root_obj: 'SoldierWeaponData',
+        path: 'CustomWeaponType.RechargeSpeed',
+        op: 'mul',
+        kind: 'mult',
+        min: 0.2,
+        max: 8,
+        sliderMax: 4,
+        step: 0.1,
+        hint: '>1 冷却更快',
+      });
+    } else if (low.includes('periscope')) {
+      tagline = '战壕潜望镜侦察最远距离与高亮标记持续时间';
+      ebxKeys = [];
+      special.push(
+        {
+          id: 'periscope_range',
+          label: '潜望镜标点距离',
+          desc: 'MultipleTargetPainterWeaponData.Range',
+          root_obj: 'SoldierWeaponData',
+          path: 'CustomWeaponType.Range',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 6,
+          sliderMax: 3.5,
+          step: 0.1,
+          hint: '>1 标得更远',
+        },
+        {
+          id: 'periscope_spot_time',
+          label: '高亮标记持续时间',
+          desc: 'MultipleTargetPainterWeaponData.TimeObjectIsSpotted',
+          root_obj: 'SoldierWeaponData',
+          path: 'CustomWeaponType.TimeObjectIsSpotted',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 8,
+          sliderMax: 4,
+          step: 0.1,
+          hint: '>1 标得更久',
+        },
+      );
+    } else {
+      special.push(FIELD_AUTO_REPLENISH, FIELD_DEPLOY_TIME);
+    }
+
+    return {
+      archetype: 'gadget_utility',
+      badge: '辅助装备',
+      tagline,
+      showDamage,
+      showBlast: false,
+      ebxKeys,
+      specialFields: special,
+    };
+  }
+
+  // 8. Shotguns
+  if (SHOTGUN_PATTERNS.some((p) => low.includes(p))) {
+    const isSlug = low.includes('slug');
+    return {
+      archetype: 'ballistic_shotgun',
+      badge: isSlug ? '独头霰弹枪' : '霰弹枪',
+      tagline: isSlug
+        ? '独头弹高威力与精准弹道（可额外调整单发弹丸数）'
+        : '单发鹿弹数、近战伤害与散射控制',
+      showDamage: true,
+      showBlast: false,
+      ebxKeys: ['rof', 'mag', 'reload', 'recoil', 'spread', 'speed'],
+      specialFields: [
+        {
+          id: 'pellets',
+          label: '单发弹丸 / 鹿弹数',
+          desc: 'FiringFunctionData.Shot.NumberOfBulletsPerShell（每发同时射出的弹丸倍率）',
+          root_obj: 'FiringFunctionData',
+          path: 'Shot.NumberOfBulletsPerShell',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 6,
+          sliderMax: 3,
+          step: 0.2,
+          hint: '>1 弹丸更多',
+        },
+        FIELD_DEPLOY_TIME,
+        FIELD_FALLOFF_START,
+      ],
+    };
+  }
+
+  // 9. Bolt-action Rifles & Tankgewehr M1918
+  const isTankGewehr = low === 'u_tankgewehr';
+  if (
+    isTankGewehr ||
+    low.includes('winchesterm1895_horse') ||
+    grp.includes('侦察兵主武器') ||
+    SCOUT_BOLT_FAMILIES.has(low)
+  ) {
+    const special: SpecialReflectField[] = [FIELD_BOLT_TIME, FIELD_DEPLOY_TIME, FIELD_FALLOFF_START];
+    if (isTankGewehr) {
+      special.unshift(FIELD_NO_BIPOD, FIELD_INSTANT_HIT);
+    }
+    return {
+      archetype: 'ballistic_bolt',
+      badge: isTankGewehr ? '反坦克步枪 (精英)' : '栓动步枪',
+      tagline: isTankGewehr
+        ? '反装甲直击/爆炸、免架枪站立射击与超高速弹道'
+        : '拉栓速度、远距弹道下坠与伤害衰减调节',
+      showDamage: true,
+      showBlast: isTankGewehr,
+      ebxKeys: ['rof', 'mag', 'reload', 'recoil', 'spread', 'speed', 'grav', 'drag'],
+      specialFields: special,
+    };
+  }
+
+  // 10. Overheating LMGs & Sentry MG 08/15
+  if (
+    low === 'u_maximg0815' ||
+    low === 'u_maximmg0815' ||
+    grp.includes('支援兵主武器') ||
+    SUPPORT_LMG_FAMILIES.has(low)
+  ) {
+    return {
+      archetype: 'ballistic_overheat',
+      badge: '轻机枪 / 过热武器',
+      tagline: '完整枪械参数 + 枪管过热热量与散热冷却调优',
+      showDamage: true,
+      showBlast: false,
+      ebxKeys: ['rof', 'mag', 'reload', 'overheat', 'recoil', 'spread', 'speed', 'grav', 'drag'],
+      specialFields: [
+        {
+          id: 'heat_drop',
+          label: '枪管散热速率',
+          desc: 'FiringFunctionData.OverHeat.HeatDropPerSecond（>1 降温更快）',
+          root_obj: 'FiringFunctionData',
+          path: 'OverHeat.HeatDropPerSecond',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.2,
+          max: 8,
+          sliderMax: 4,
+          step: 0.1,
+          hint: '>1 降温更快',
+        },
+        {
+          id: 'heat_delay',
+          label: '停火后开始冷却延迟',
+          desc: 'FiringFunctionData.OverHeat.OverHeatDropDelay（<1 停火立刻降温）',
+          root_obj: 'FiringFunctionData',
+          path: 'OverHeat.OverHeatDropDelay',
+          op: 'mul',
+          kind: 'mult',
+          min: 0.05,
+          max: 4,
+          sliderMax: 2,
+          step: 0.05,
+          hint: '<1 更早冷却',
+        },
+        FIELD_DEPLOY_TIME,
+        FIELD_FALLOFF_START,
+      ],
+    };
+  }
+
+  // 11. Default standard ballistic firearm (SMGs, semi-auto rifles, sidearms, Villar Perosa)
+  return {
+    archetype: 'ballistic_std',
+    badge: '常规枪械',
+    tagline: '伤害、射速、弹匣、换弹、后坐散布与弹道衰减（已隐藏无效的爆炸/过热项）',
+    showDamage: true,
+    showBlast: false,
+    ebxKeys: ['rof', 'mag', 'reload', 'recoil', 'spread', 'speed', 'grav', 'drag'],
+    specialFields: [FIELD_DEPLOY_TIME, FIELD_FALLOFF_START, FIELD_FALLOFF_END],
+  };
+}
+
+export function isNearOne(v: number | undefined): boolean {
+  return Math.abs(Number(v ?? 1) - 1) < 1e-4;
+}
+
+export function createDefaultWeaponRule(target: string): TuningWeaponRule {
+  return {
+    target,
+    apply_to: 'both',
+    dmg_h: 1,
+    dmg_b: 1,
+    br_h: 1,
+    br_b: 1,
+    bd_h: 1,
+    bd_b: 1,
+    bi_h: 1,
+    bi_b: 1,
+    rof: 1,
+    mag: 1,
+    reload: 1,
+    overheat: 1,
+    recoil: 1,
+    spread: 1,
+    speed: 1,
+    grav: 1,
+    drag: 1,
+  };
+}
+
+export function findManagedFieldRule(
+  fields: TuningFieldRule[],
+  target: string,
+  spec: SpecialReflectField,
+): TuningFieldRule | undefined {
+  const tLow = target.toLowerCase();
+  const pLow = spec.path.toLowerCase();
+  return fields.find(
+    (f) =>
+      f.target.toLowerCase() === tLow &&
+      f.root_obj === spec.root_obj &&
+      f.path.toLowerCase() === pLow &&
+      f.op === spec.op,
+  );
+}
+
+export function countModifiedWeaponChannels(rule: TuningWeaponRule, fields: TuningFieldRule[]): number {
+  let n = 0;
+  const keys: WeaponChannelKey[] = [
+    'dmg_h', 'dmg_b', 'br_h', 'br_b', 'bd_h', 'bd_b', 'bi_h', 'bi_b',
+    'rof', 'mag', 'reload', 'overheat', 'recoil', 'spread', 'speed', 'grav', 'drag',
+  ];
+  for (const k of keys) {
+    if (!isNearOne(rule[k])) n++;
+  }
+  const tLow = rule.target.toLowerCase();
+  for (const f of fields) {
+    if (f.target.toLowerCase() === tLow) n++;
+  }
+  return n;
+}

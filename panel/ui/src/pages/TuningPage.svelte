@@ -1,0 +1,958 @@
+<script lang="ts">
+  import {
+    Code2,
+    Flame,
+    Globe,
+    Info,
+    Plus,
+    RotateCcw,
+    Search,
+    SlidersHorizontal,
+    Sparkles,
+    Trash2,
+    Wrench,
+  } from '@lucide/svelte';
+  import SliderNumber from '../components/SliderNumber.svelte';
+  import ToggleSwitch from '../components/ToggleSwitch.svelte';
+  import { readEnumPref, store, writeLocalStorage } from '../lib/store.svelte';
+  import type { TuningApplyTo, TuningFieldOp, TuningGlobal, TuningRootObj } from '../lib/types';
+  import {
+    countModifiedWeaponChannels,
+    EBX_CHANNEL_MAP,
+    EBX_CHANNELS,
+    findManagedFieldRule,
+    isNearOne,
+    resolveWeaponProfile,
+    TUNING_ROOT_OBJS,
+  } from '../lib/weaponProfiles';
+
+  const TUNING_TABS = ['weapons', 'global', 'fields'] as const;
+  type TuningTab = (typeof TUNING_TABS)[number];
+  type PickerKind = 'exact' | 'elite' | 'family' | 'gadget';
+
+  let activeTab = $state<TuningTab>(readEnumPref('bf1_tuning_tab', TUNING_TABS, 'weapons'));
+  let pickerOpen = $state(false);
+  let pickerKind = $state<PickerKind>('exact');
+  let pickerSearch = $state('');
+  let customId = $state('');
+
+  $effect(() => {
+    writeLocalStorage('bf1_tuning_tab', activeTab);
+  });
+
+  const GLOBAL_COMBAT_PAIRS: {
+    label: string;
+    hk: keyof TuningGlobal;
+    bk: keyof TuningGlobal;
+    min: number;
+    max: number;
+    sliderMax: number;
+  }[] = [
+    { label: '伤害倍率', hk: 'damage_human', bk: 'damage_bot', min: 0.05, max: 50, sliderMax: 5 },
+    { label: '爆炸半径', hk: 'blast_radius_human', bk: 'blast_radius_bot', min: 0.1, max: 20, sliderMax: 4 },
+    { label: '爆炸伤害', hk: 'blast_damage_human', bk: 'blast_damage_bot', min: 0.05, max: 50, sliderMax: 5 },
+    { label: '爆炸冲量', hk: 'blast_impulse_human', bk: 'blast_impulse_bot', min: 0, max: 50, sliderMax: 5 },
+  ];
+
+  const APPLY_MODES: { value: TuningApplyTo; label: string }[] = [
+    { value: 'both', label: '真人+人机同步' },
+    { value: 'human_only', label: '仅真人' },
+    { value: 'bot_only', label: '仅人机' },
+    { value: 'split', label: '分别设置' },
+  ];
+
+  const FIELD_SAMPLES: {
+    label: string;
+    target: string;
+    root_obj: TuningRootObj;
+    path: string;
+    op: TuningFieldOp;
+    value: number;
+  }[] = [
+    { label: '全枪射速 ×1.5', target: '*', root_obj: 'FiringFunctionData', path: 'FireLogic.RateOfFire', op: 'mul', value: 1.5 },
+    { label: '全枪弹匣 ×2', target: '*', root_obj: 'FiringFunctionData', path: 'Ammo.MagazineCapacity', op: 'mul', value: 2 },
+    { label: '机枪过热 ×0.2', target: '*', root_obj: 'FiringFunctionData', path: 'OverHeat.HeatPerBullet', op: 'mul', value: 0.2 },
+    { label: '子弹无下坠', target: '*', root_obj: 'BulletEntityData', path: 'Gravity', op: 'set', value: 0 },
+    { label: '首枪后坐 ×0.2', target: '*', root_obj: 'GunSwayData', path: 'FirstShotRecoilMultiplier', op: 'mul', value: 0.2 },
+    { label: 'Wex 喷火射程 ×2', target: 'U_FlameThrower', root_obj: 'BulletEntityData', path: 'TimeToLive', op: 'mul', value: 2 },
+  ];
+
+  const selectedWeapon = $derived.by(() => {
+    const list = store.tuningDraft?.weapons ?? [];
+    if (!list.length) return null;
+    const t = store.selectedTuningTarget;
+    if (t) {
+      const found = list.find((w) => w.target.toLowerCase() === t.toLowerCase());
+      if (found) return found;
+    }
+    return list[0];
+  });
+
+  const selectedInfo = $derived.by(() => {
+    if (!selectedWeapon) return null;
+    const info = store.lookupTarget(selectedWeapon.target);
+    const profile = resolveWeaponProfile(selectedWeapon.target, info.meta);
+    return { info, profile };
+  });
+
+  // Live telemetry status for tuning
+  const liveTuningSummary = $derived.by(() => {
+    const shmT = store.livePanel.online ? store.livePanel.tuning : null;
+    const logT =
+      store.telemetry.tuning && Object.keys(store.telemetry.tuning).length > 0
+        ? store.telemetry.tuning
+        : null;
+    if (shmT) {
+      return {
+        badge: shmT.enabled ? `独立服热改运行中 v${shmT.version}` : `独立服原版模式 v${shmT.version}`,
+        ok: shmT.enabled,
+        items: [
+          ['同步通道', 'bf1bot_panel.shm'],
+          ['规则版本', `v${shmT.version}`],
+          ['已发现武器', String(shmT.weapons)],
+          ['生效字段', String(shmT.applied)],
+          ['原值备份槽', String(shmT.snapshots)],
+        ],
+      };
+    }
+    if (logT) {
+      const en = logT.enabled === '1';
+      return {
+        badge: en ? `已热生效 (${logT.side || 'solo'} v${logT.ver || 0})` : `原版数值 (${logT.side || 'solo'})`,
+        ok: en,
+        items: [
+          ['运行侧', logT.side || 'solo'],
+          ['规则版本', `v${logT.ver || 0}`],
+          ['已发现武器', logT.weapons || '0'],
+          ['生效字段', logT.applied || '0'],
+          ['原值备份槽', logT.snapshots || '0'],
+          ['最近还原数', logT.restored || '0'],
+        ],
+      };
+    }
+    return {
+      badge: '等待游戏启动',
+      ok: false,
+      items: [],
+    };
+  });
+
+  // Picker items
+  const pickerItems = $derived.by(() => {
+    if (!store.catalog) return [];
+    const q = pickerSearch.trim().toLowerCase();
+    const out: { id: string; name: string; group: string; badge: string }[] = [];
+
+    if (pickerKind === 'family') {
+      for (const g of store.catalog.weapon_families) {
+        for (const it of g.items) {
+          if (!q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q) || g.group.toLowerCase().includes(q)) {
+            const p = resolveWeaponProfile(it.id);
+            out.push({ id: it.id, name: it.name, group: `${g.group}（整枪系）`, badge: p.badge });
+          }
+        }
+      }
+    } else if (pickerKind === 'gadget') {
+      for (const g of store.catalog.gadget_folders) {
+        for (const it of g.items) {
+          if (!q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q)) {
+            const p = resolveWeaponProfile(it.id);
+            out.push({ id: it.id, name: it.name, group: `${g.group}（整类）`, badge: p.badge });
+          }
+        }
+      }
+      for (const it of store.catalog.gadgets) {
+        if (!q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q) || it.group.toLowerCase().includes(q) || it.short.toLowerCase().includes(q)) {
+          const p = resolveWeaponProfile(it.id, it);
+          out.push({ id: it.id, name: it.name, group: it.group, badge: p.badge });
+        }
+      }
+    } else if (pickerKind === 'elite') {
+      for (const it of store.catalog.weapons) {
+        if (!it.group.startsWith('精英')) continue;
+        if (!q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q) || it.group.toLowerCase().includes(q)) {
+          const p = resolveWeaponProfile(it.id, it);
+          out.push({ id: it.id, name: it.name, group: it.group, badge: p.badge });
+        }
+      }
+    } else {
+      for (const it of store.catalog.weapons) {
+        if (!q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q) || it.group.toLowerCase().includes(q) || it.short.toLowerCase().includes(q)) {
+          const p = resolveWeaponProfile(it.id, it);
+          out.push({ id: it.id, name: it.name, group: it.group, badge: p.badge });
+        }
+      }
+    }
+    return out;
+  });
+
+  // All known targets for datalist in Advanced Fields tab
+  const datalistOptions = $derived.by(() => {
+    if (!store.catalog) return [];
+    const seen = new Set<string>(['*']);
+    const list: { id: string; label: string }[] = [{ id: '*', label: '全部武器 (*)' }];
+    const push = (id: string, label: string) => {
+      const low = id.toLowerCase();
+      if (!seen.has(low)) {
+        seen.add(low);
+        list.push({ id, label });
+      }
+    };
+    for (const g of store.catalog.weapon_families) for (const it of g.items) push(it.id, `[家族] ${it.name}`);
+    for (const it of store.catalog.weapons) push(it.id, `${it.name} (${it.group})`);
+    for (const g of store.catalog.gadget_folders) for (const it of g.items) push(it.id, `[装备组] ${it.name}`);
+    for (const it of store.catalog.gadgets) push(it.id, `${it.name} (${it.group})`);
+    return list;
+  });
+
+  function requestFullReset() {
+    store.askConfirm({
+      title: '一键无损还原原版数值',
+      message: '将清空全部全局、单武器和反射字段规则，并立即写入 bf1bot_tuning.cfg 通知双端回写自动备份的原版数值。',
+      confirmLabel: '确认还原原版',
+      danger: true,
+      onConfirm: () => store.resetTuningToStock(),
+    });
+  }
+
+  function setApplyMode(mode: TuningApplyTo) {
+    if (!selectedWeapon) return;
+    selectedWeapon.apply_to = mode;
+    if (mode === 'human_only') {
+      selectedWeapon.dmg_b = 1;
+      selectedWeapon.br_b = 1;
+      selectedWeapon.bd_b = 1;
+      selectedWeapon.bi_b = 1;
+    } else if (mode === 'bot_only') {
+      selectedWeapon.dmg_h = 1;
+      selectedWeapon.br_h = 1;
+      selectedWeapon.bd_h = 1;
+      selectedWeapon.bi_h = 1;
+    } else if (mode === 'both') {
+      selectedWeapon.dmg_b = selectedWeapon.dmg_h;
+      selectedWeapon.br_b = selectedWeapon.br_h;
+      selectedWeapon.bd_b = selectedWeapon.bd_h;
+      selectedWeapon.bi_b = selectedWeapon.bi_h;
+    }
+  }
+
+  function updateWeaponCombat(key: 'dmg_h' | 'dmg_b' | 'br_h' | 'br_b' | 'bd_h' | 'bd_b' | 'bi_h' | 'bi_b', val: number) {
+    if (!selectedWeapon) return;
+    selectedWeapon[key] = val;
+    if (selectedWeapon.apply_to === 'both') {
+      const mirror: Partial<Record<typeof key, typeof key>> = {
+        dmg_h: 'dmg_b',
+        br_h: 'br_b',
+        bd_h: 'bd_b',
+        bi_h: 'bi_b',
+      };
+      const m = mirror[key];
+      if (m) selectedWeapon[m] = val;
+    }
+    if (!isNearOne(val)) store.ensureTuningEnabled();
+  }
+
+  function resetSelectedWeaponToStock() {
+    if (!selectedWeapon || !store.tuningDraft) return;
+    const keys = [
+      'dmg_h', 'dmg_b', 'br_h', 'br_b', 'bd_h', 'bd_b', 'bi_h', 'bi_b',
+      'rof', 'mag', 'reload', 'overheat', 'recoil', 'spread', 'speed', 'grav', 'drag',
+    ] as const;
+    for (const k of keys) selectedWeapon[k] = 1;
+    const low = selectedWeapon.target.toLowerCase();
+    store.tuningDraft.fields = store.tuningDraft.fields.filter((f) => f.target.toLowerCase() !== low);
+    store.notify(`已将「${store.lookupTarget(selectedWeapon.target).label}」全部参数归 1`, 'info');
+  }
+
+  function resetGlobalCombat() {
+    if (!store.tuningDraft) return;
+    for (const p of GLOBAL_COMBAT_PAIRS) {
+      store.tuningDraft.global[p.hk] = 1;
+      store.tuningDraft.global[p.bk] = 1;
+    }
+  }
+
+  function resetGlobalEbx() {
+    if (!store.tuningDraft) return;
+    for (const ch of EBX_CHANNELS) {
+      store.tuningDraft.global[ch.globalKey] = 1;
+    }
+  }
+
+  function addCustomFieldForWeapon(target: string) {
+    if (!store.tuningDraft) return;
+    if (store.tuningDraft.fields.length >= 128) {
+      store.notify('字段规则已达上限 (128 条)', 'err');
+      return;
+    }
+    store.ensureTuningEnabled();
+    store.tuningDraft.fields.push({
+      target,
+      root_obj: 'FiringFunctionData',
+      path: 'FireLogic.RateOfFire',
+      op: 'mul',
+      value: 1.5,
+    });
+    activeTab = 'fields';
+  }
+</script>
+
+{#if store.tuningDraft}
+  {const tuning = $derived(store.tuningDraft)}
+
+  <div class="space-y-5">
+    <!-- Engine Master Control Banner -->
+    <section class="bf-card p-5 space-y-4">
+      <div class="flex items-center justify-between gap-4 flex-wrap">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-lg bg-bf-brass/15 border border-bf-brass/35 flex items-center justify-center text-bf-brass-bright shrink-0">
+            <SlidersHorizontal class="w-5 h-5" />
+          </div>
+          <div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <h2 class="text-sm font-semibold tracking-wide">武器数值热改工作台 (bf1bot_tuning.cfg)</h2>
+              <span
+                class="px-2 py-0.5 rounded-full text-[11px] font-mono border {liveTuningSummary.ok
+                  ? 'bg-bf-ok/15 text-bf-ok border-bf-ok/35'
+                  : 'bg-white/5 text-bf-muted border-white/10'}"
+              >
+                {liveTuningSummary.badge}
+              </span>
+            </div>
+            <p class="text-xs text-bf-muted mt-0.5">
+              按武器原型自动展示有效调节项（如喷火器射程/残火、坦克猎手免架枪、信号枪侦察半径）；修改后统一由底部「保存并热同步」写入并在 1 秒内双端热生效。
+            </p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-3 shrink-0">
+          <div class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-bf-elevated border border-bf-line">
+            <span class="text-xs font-medium {tuning.enabled ? 'text-bf-ok' : 'text-bf-muted'}">
+              {tuning.enabled ? '热改已启用' : '热改已暂停'}
+            </span>
+            <ToggleSwitch
+              checked={tuning.enabled}
+              label="启用数值热改"
+              onchange={(next) => (tuning.enabled = next)}
+            />
+          </div>
+
+          <button
+            type="button"
+            onclick={requestFullReset}
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-bf-danger/12 hover:bg-bf-danger/22 text-bf-danger border border-bf-danger/35 cursor-pointer"
+          >
+            <RotateCcw class="w-3.5 h-3.5" />
+            <span>一键无损还原原版</span>
+          </button>
+        </div>
+      </div>
+
+      {#if liveTuningSummary.items.length > 0}
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-2 border-t border-white/6">
+          {#each liveTuningSummary.items as [k, v] (k)}
+            <div class="bf-surface px-3 py-2">
+              <div class="text-[11px] text-bf-muted">{k}</div>
+              <div class="text-xs font-mono tabular-nums text-bf-text mt-0.5">{v}</div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+
+    <!-- Sub-view Switcher -->
+    <div class="flex items-center justify-between gap-3 flex-wrap">
+      <div class="inline-flex p-1 rounded-lg bg-bf-panel border border-white/8 gap-1">
+        <button
+          type="button"
+          onclick={() => (activeTab = 'weapons')}
+          class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors {activeTab === 'weapons'
+            ? 'bg-bf-brass/20 text-bf-brass-bright border border-bf-brass/40'
+            : 'text-bf-muted hover:text-bf-text border border-transparent'}"
+        >
+          <Wrench class="w-3.5 h-3.5" />
+          <span>单武器分型工作台</span>
+          <span class="font-mono text-[11px] opacity-80">({tuning.weapons.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={() => (activeTab = 'global')}
+          class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors {activeTab === 'global'
+            ? 'bg-bf-brass/20 text-bf-brass-bright border border-bf-brass/40'
+            : 'text-bf-muted hover:text-bf-text border border-transparent'}"
+        >
+          <Globe class="w-3.5 h-3.5" />
+          <span>全局倍率</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={() => (activeTab = 'fields')}
+          class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors {activeTab === 'fields'
+            ? 'bg-bf-brass/20 text-bf-brass-bright border border-bf-brass/40'
+            : 'text-bf-muted hover:text-bf-text border border-transparent'}"
+        >
+          <Code2 class="w-3.5 h-3.5" />
+          <span>高级 TypeInfo 反射字段</span>
+          <span class="font-mono text-[11px] opacity-80">({tuning.fields.length})</span>
+        </button>
+      </div>
+
+      {#if activeTab === 'weapons'}
+        <button
+          type="button"
+          onclick={() => (pickerOpen = !pickerOpen)}
+          class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-bf-brass hover:bg-bf-brass-bright text-[#0b0e12] cursor-pointer shadow-sm"
+        >
+          <Plus class="w-4 h-4" />
+          <span>{pickerOpen ? '收起武器目录' : '添加武器 / 精英装备'}</span>
+        </button>
+      {/if}
+    </div>
+
+    <!-- TAB 1: MASTER-DETAIL ARCHETYPE WORKBENCH -->
+    {#if activeTab === 'weapons'}
+      <!-- Collapsible Weapon Picker Drawer -->
+      {#if pickerOpen || tuning.weapons.length === 0}
+        <section class="bf-card p-4 space-y-3 border-bf-brass/30">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-2 flex-wrap flex-1">
+              <div class="relative flex-1 min-w-[220px]">
+                <Search class="w-3.5 h-3.5 text-bf-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  bind:value={pickerSearch}
+                  placeholder="搜索中文名或 ID，如：Wex / 喷火 / 波顿 / 坦克猎手 / 信号枪 / 炸药 / 霰弹…"
+                  class="bf-input w-full pl-8 pr-3 py-1.5 text-xs"
+                />
+              </div>
+
+              <div class="inline-flex p-0.5 rounded-md bg-[#0d1117] border border-white/8">
+                {#each [
+                  { id: 'exact', label: '精确武器' },
+                  { id: 'elite', label: '精英专属' },
+                  { id: 'family', label: '武器家族' },
+                  { id: 'gadget', label: '装备与手雷' },
+                ] as k (k.id)}
+                  <button
+                    type="button"
+                    onclick={() => (pickerKind = k.id as PickerKind)}
+                    class="px-2.5 py-1 rounded text-xs cursor-pointer transition-colors {pickerKind === k.id
+                      ? 'bg-bf-brass/20 text-bf-brass-bright font-medium'
+                      : 'text-bf-muted hover:text-bf-text'}"
+                  >
+                    {k.label}
+                  </button>
+                {/each}
+              </div>
+            </div>
+
+            <div class="flex items-center gap-1.5">
+              <input
+                type="text"
+                bind:value={customId}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter' && customId.trim()) {
+                    store.addOrSelectTuningWeapon(customId.trim());
+                    customId = '';
+                    pickerOpen = false;
+                  }
+                }}
+                placeholder="或手填 ID (如 U_FlameThrower)"
+                class="bf-input w-48 px-2.5 py-1.5 text-xs font-mono"
+              />
+              <button
+                type="button"
+                onclick={() => {
+                  if (!customId.trim()) return;
+                  store.addOrSelectTuningWeapon(customId.trim());
+                  customId = '';
+                  pickerOpen = false;
+                }}
+                class="px-3 py-1.5 rounded-md text-xs bg-white/8 hover:bg-white/14 text-bf-text border border-white/10 cursor-pointer"
+              >
+                添加
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2 max-h-72 overflow-y-auto pr-1">
+            {#each pickerItems as item (item.id)}
+              {const added = $derived(tuning.weapons.some((w) => w.target.toLowerCase() === item.id.toLowerCase()))}
+              <button
+                type="button"
+                onclick={() => {
+                  store.addOrSelectTuningWeapon(item.id);
+                  pickerOpen = false;
+                }}
+                class="text-left px-3 py-2 rounded-lg border transition-all cursor-pointer flex items-center justify-between gap-2 {added
+                  ? 'bg-bf-brass/12 border-bf-brass/45'
+                  : 'bg-bf-elevated hover:bg-bf-hover border-bf-line/80'}"
+              >
+                <div class="min-w-0">
+                  <div class="text-xs font-medium text-bf-text truncate">{item.name}</div>
+                  <div class="flex items-center gap-1.5 mt-0.5">
+                    <span class="text-[10px] font-mono text-bf-muted truncate">{item.id}</span>
+                    <span class="text-[10px] px-1 rounded bg-white/6 text-bf-brass-bright shrink-0">{item.badge}</span>
+                  </div>
+                  <div class="text-[10px] text-bf-muted/70 truncate mt-0.5">{item.group}</div>
+                </div>
+                <span class="text-[11px] font-medium shrink-0 {added ? 'text-bf-brass-bright' : 'text-bf-muted'}">
+                  {added ? '已选' : '+'}
+                </span>
+              </button>
+            {/each}
+            {#if pickerItems.length === 0}
+              <div class="col-span-full py-8 text-center text-xs text-bf-muted">没有匹配的武器，可切换分类或在右侧手填自定义 ID</div>
+            {/if}
+          </div>
+        </section>
+      {/if}
+
+      <!-- Master-Detail Workbench -->
+      {#if tuning.weapons.length > 0 && selectedWeapon && selectedInfo}
+        {const profile = $derived(selectedInfo.profile)}
+        {const target = $derived(selectedWeapon.target)}
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <!-- Left Master List -->
+          <aside class="lg:col-span-4 xl:col-span-3 bf-card p-3 space-y-2">
+            <div class="flex items-center justify-between px-1 pb-1 border-b border-white/6">
+              <span class="text-xs font-semibold text-bf-muted">已配置武器 ({tuning.weapons.length}/64)</span>
+              <button
+                type="button"
+                onclick={() => (pickerOpen = true)}
+                class="text-xs text-bf-brass-bright hover:underline cursor-pointer"
+              >
+                + 添加
+              </button>
+            </div>
+
+            <div class="space-y-1.5 max-h-[640px] overflow-y-auto pr-0.5">
+              {#each tuning.weapons as w (w.target)}
+                {const active = $derived(w.target.toLowerCase() === target.toLowerCase())}
+                {const info = $derived(store.lookupTarget(w.target))}
+                {const wp = $derived(resolveWeaponProfile(w.target, info.meta))}
+                {const modCount = $derived(countModifiedWeaponChannels(w, tuning.fields))}
+                <button
+                  type="button"
+                  onclick={() => (store.selectedTuningTarget = w.target)}
+                  class="w-full text-left px-3 py-2.5 rounded-lg border transition-all cursor-pointer relative {active
+                    ? 'bg-bf-brass/14 border-bf-brass/50 shadow-sm'
+                    : 'bg-bf-elevated/70 hover:bg-bf-hover border-white/6'}"
+                >
+                  {#if active}
+                    <span class="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-bf-brass"></span>
+                  {/if}
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-semibold text-bf-text truncate">{info.label}</span>
+                    {#if modCount > 0}
+                      <span class="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-bf-brass/20 text-bf-brass-bright border border-bf-brass/40 shrink-0">
+                        {modCount} 项已改
+                      </span>
+                    {/if}
+                  </div>
+                  <div class="flex items-center justify-between gap-2 mt-1">
+                    <span class="text-[10px] font-mono text-bf-muted truncate">{w.target}</span>
+                    <span class="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-bf-muted shrink-0">
+                      {wp.badge}
+                    </span>
+                  </div>
+                </button>
+              {/each}
+            </div>
+          </aside>
+
+          <!-- Right Detail Workbench -->
+          <div class="lg:col-span-8 xl:col-span-9 bf-card p-5 space-y-5">
+            <!-- Weapon Header -->
+            <div class="flex items-start justify-between gap-3 flex-wrap pb-4 border-b border-white/7">
+              <div>
+                <div class="flex items-center gap-2 flex-wrap">
+                  <h3 class="text-base font-bold text-bf-text">{selectedInfo.info.label}</h3>
+                  <code class="text-xs font-mono px-2 py-0.5 rounded bg-white/6 text-bf-muted">{target}</code>
+                  <span class="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-bf-brass/18 text-bf-brass-bright border border-bf-brass/40">
+                    <Sparkles class="w-3 h-3" /> {profile.badge}
+                  </span>
+                </div>
+                <p class="text-xs text-bf-muted mt-1">{profile.tagline}</p>
+              </div>
+
+              <div class="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onclick={() => addCustomFieldForWeapon(target)}
+                  class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs bg-white/5 hover:bg-white/10 text-bf-text border border-white/10 cursor-pointer"
+                >
+                  <Code2 class="w-3.5 h-3.5 text-bf-brass" /> ＋反射字段
+                </button>
+                <button
+                  type="button"
+                  onclick={resetSelectedWeaponToStock}
+                  class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs bg-white/5 hover:bg-white/10 text-bf-muted hover:text-bf-text border border-white/10 cursor-pointer"
+                >
+                  <RotateCcw class="w-3.5 h-3.5" /> 归 1
+                </button>
+                <button
+                  type="button"
+                  onclick={() => store.removeTuningWeapon(target)}
+                  class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs bg-bf-danger/12 hover:bg-bf-danger/22 text-bf-danger border border-bf-danger/35 cursor-pointer"
+                >
+                  <Trash2 class="w-3.5 h-3.5" /> 删除并还原
+                </button>
+              </div>
+            </div>
+
+            {#if profile.notice}
+              <div class="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-bf-info/10 border border-bf-info/30 text-xs text-[#b8dcff]">
+                <Info class="w-4 h-4 shrink-0 mt-0.5 text-bf-info" />
+                <span>{profile.notice}</span>
+              </div>
+            {/if}
+
+            <!-- Section A: Special Archetype Reflection Parameters (Featured at top for special weapons!) -->
+            {#if profile.specialFields.length > 0}
+              <div class="space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5">
+                    <Flame class="w-4 h-4 text-bf-brass" />
+                    <h4 class="text-xs font-semibold uppercase tracking-wider text-bf-brass-bright">
+                      专属特性参数（自动映射到 TypeInfo 反射热改）
+                    </h4>
+                  </div>
+                  <span class="text-[11px] text-bf-muted">恢复默认自动移除规则，零残留</span>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {#each profile.specialFields as sf (sf.id)}
+                    {const existing = $derived(findManagedFieldRule(tuning.fields, target, sf))}
+                    {#if sf.kind === 'bool_toggle'}
+                      {const isOn = $derived(existing !== undefined && Math.abs(existing.value - (sf.onValue ?? 1)) < 1e-4)}
+                      <div class="bf-surface px-3.5 py-3 flex items-center justify-between gap-3 {isOn ? 'bf-dirty' : ''}">
+                        <div class="min-w-0">
+                          <div class="text-[13px] font-medium text-bf-text">{sf.label}</div>
+                          <div class="text-[11px] text-bf-muted font-mono truncate mt-0.5">{sf.desc}</div>
+                        </div>
+                        <ToggleSwitch
+                          checked={isOn}
+                          label={sf.label}
+                          onchange={(next) =>
+                            store.setManagedSpecialField(target, sf, next ? (sf.onValue ?? 1) : null)}
+                        />
+                      </div>
+                    {:else}
+                      <SliderNumber
+                        label={sf.label}
+                        hint={sf.hint}
+                        desc={sf.desc}
+                        value={existing ? existing.value : 1}
+                        min={sf.min ?? 0.1}
+                        max={sf.max ?? 10}
+                        sliderMax={sf.sliderMax ?? 4}
+                        step={sf.step ?? 0.1}
+                        onchange={(v) => store.setManagedSpecialField(target, sf, v)}
+                      />
+                    {/if}
+                  {/each}
+                </div>
+              </div>
+            {/if}
+
+            <!-- Section B: Combat Damage & Blast (Human/Bot Isolated) -->
+            {#if profile.showDamage || profile.showBlast}
+              <div class="space-y-3">
+                <div class="flex items-center justify-between gap-3 flex-wrap">
+                  <h4 class="text-xs font-semibold uppercase tracking-wider text-bf-muted">
+                    伤害与爆炸倍率（真人 / 人机实时隔离）
+                  </h4>
+
+                  <div class="inline-flex p-0.5 rounded-md bg-[#0d1117] border border-white/8">
+                    {#each APPLY_MODES as am (am.value)}
+                      <button
+                        type="button"
+                        onclick={() => setApplyMode(am.value)}
+                        class="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer transition-colors {selectedWeapon.apply_to === am.value
+                          ? 'bg-bf-brass/20 text-bf-brass-bright'
+                          : 'text-bf-muted hover:text-bf-text'}"
+                      >
+                        {am.label}
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {#if profile.showDamage}
+                    {#if selectedWeapon.apply_to === 'both'}
+                      <SliderNumber label="伤害倍率 (真人+人机)" value={selectedWeapon.dmg_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
+                    {:else if selectedWeapon.apply_to === 'human_only'}
+                      <SliderNumber label="仅真人伤害" value={selectedWeapon.dmg_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
+                    {:else if selectedWeapon.apply_to === 'bot_only'}
+                      <SliderNumber label="仅人机伤害" value={selectedWeapon.dmg_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_b', v)} />
+                    {:else}
+                      <SliderNumber label="真人伤害倍率" value={selectedWeapon.dmg_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
+                      <SliderNumber label="人机伤害倍率" value={selectedWeapon.dmg_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_b', v)} />
+                    {/if}
+                  {/if}
+
+                  {#if profile.showBlast}
+                    {#if selectedWeapon.apply_to === 'both'}
+                      <SliderNumber label="爆炸半径 (同步)" value={selectedWeapon.br_h} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
+                      <SliderNumber label="爆炸伤害 (同步)" value={selectedWeapon.bd_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
+                      <SliderNumber label="爆炸冲量 (同步)" value={selectedWeapon.bi_h} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
+                    {:else if selectedWeapon.apply_to === 'human_only'}
+                      <SliderNumber label="仅真人爆炸半径" value={selectedWeapon.br_h} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
+                      <SliderNumber label="仅真人爆炸伤害" value={selectedWeapon.bd_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
+                      <SliderNumber label="仅真人爆炸冲量" value={selectedWeapon.bi_h} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
+                    {:else if selectedWeapon.apply_to === 'bot_only'}
+                      <SliderNumber label="仅人机爆炸半径" value={selectedWeapon.br_b} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_b', v)} />
+                      <SliderNumber label="仅人机爆炸伤害" value={selectedWeapon.bd_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_b', v)} />
+                      <SliderNumber label="仅人机爆炸冲量" value={selectedWeapon.bi_b} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_b', v)} />
+                    {:else}
+                      <SliderNumber label="真人爆炸半径" value={selectedWeapon.br_h} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
+                      <SliderNumber label="人机爆炸半径" value={selectedWeapon.br_b} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_b', v)} />
+                      <SliderNumber label="真人爆炸伤害" value={selectedWeapon.bd_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
+                      <SliderNumber label="人机爆炸伤害" value={selectedWeapon.bd_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_b', v)} />
+                      <SliderNumber label="真人爆炸冲量" value={selectedWeapon.bi_h} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
+                      <SliderNumber label="人机爆炸冲量" value={selectedWeapon.bi_b} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_b', v)} />
+                    {/if}
+                  {/if}
+                </div>
+              </div>
+            {/if}
+
+            <!-- Section C: Archetype-Filtered EBX Multipliers -->
+            {#if profile.ebxKeys.length > 0}
+              <div class="space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <h4 class="text-xs font-semibold uppercase tracking-wider text-bf-muted">
+                    基础性能 EBX 倍率（已按「{profile.badge}」隐藏无效通道）
+                  </h4>
+                  <span class="text-[11px] text-bf-muted">自动备份原值，删除规则即还原</span>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {#each profile.ebxKeys as k (k)}
+                    {const spec = $derived(EBX_CHANNEL_MAP[k])}
+                    {const custom = $derived(profile.ebxLabels?.[k])}
+                    <SliderNumber
+                      label={custom?.label ?? spec.label}
+                      hint={custom?.hint ?? spec.hint}
+                      value={selectedWeapon[k]}
+                      min={spec.min}
+                      max={spec.max}
+                      sliderMax={spec.sliderMax}
+                      step={spec.step}
+                      onchange={(v) => {
+                        selectedWeapon[k] = v;
+                        if (!isNearOne(v)) store.ensureTuningEnabled();
+                      }}
+                    />
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          </div>
+        </div>
+      {/if}
+    {/if}
+
+    <!-- TAB 2: GLOBAL MULTIPLIERS -->
+    {#if activeTab === 'global'}
+      <div class="grid grid-cols-1 xl:grid-cols-2 gap-5">
+        <section class="bf-card p-5 space-y-4">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-semibold">全局伤害与爆炸倍率（真人 / 人机 100% 隔离）</h3>
+              <p class="text-xs text-bf-muted mt-0.5">与具体武器规则相乘生效；1 = 原版不变</p>
+            </div>
+            <button
+              type="button"
+              onclick={resetGlobalCombat}
+              class="px-2.5 py-1 rounded text-xs bg-white/5 hover:bg-white/10 text-bf-muted hover:text-bf-text border border-white/8 cursor-pointer"
+            >
+              全部归 1
+            </button>
+          </div>
+
+          <div class="space-y-3">
+            {#each GLOBAL_COMBAT_PAIRS as pair (pair.hk)}
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <SliderNumber
+                  compact
+                  label={`真人 ${pair.label}`}
+                  value={tuning.global[pair.hk]}
+                  min={pair.min}
+                  max={pair.max}
+                  sliderMax={pair.sliderMax}
+                  step={0.1}
+                  onchange={(v) => {
+                    tuning.global[pair.hk] = v;
+                    if (!isNearOne(v)) store.ensureTuningEnabled();
+                  }}
+                />
+                <SliderNumber
+                  compact
+                  label={`人机 ${pair.label}`}
+                  value={tuning.global[pair.bk]}
+                  min={pair.min}
+                  max={pair.max}
+                  sliderMax={pair.sliderMax}
+                  step={0.1}
+                  onchange={(v) => {
+                    tuning.global[pair.bk] = v;
+                    if (!isNearOne(v)) store.ensureTuningEnabled();
+                  }}
+                />
+              </div>
+            {/each}
+          </div>
+        </section>
+
+        <section class="bf-card p-5 space-y-4">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-semibold">全局武器 EBX 倍率（自动备份原值）</h3>
+              <p class="text-xs text-bf-muted mt-0.5">对局内全部武器共享生效，删除或归 1 即无损还原</p>
+            </div>
+            <button
+              type="button"
+              onclick={resetGlobalEbx}
+              class="px-2.5 py-1 rounded text-xs bg-white/5 hover:bg-white/10 text-bf-muted hover:text-bf-text border border-white/8 cursor-pointer"
+            >
+              全部归 1
+            </button>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {#each EBX_CHANNELS as ch (ch.key)}
+              <SliderNumber
+                compact
+                label={ch.label}
+                hint={ch.hint}
+                value={tuning.global[ch.globalKey]}
+                min={ch.min}
+                max={ch.max}
+                sliderMax={ch.sliderMax}
+                step={ch.step}
+                onchange={(v) => {
+                  tuning.global[ch.globalKey] = v;
+                  if (!isNearOne(v)) store.ensureTuningEnabled();
+                }}
+              />
+            {/each}
+          </div>
+        </section>
+      </div>
+    {/if}
+
+    <!-- TAB 3: ADVANCED TYPEINFO REFLECTION FIELDS -->
+    {#if activeTab === 'fields'}
+      <section class="bf-card p-5 space-y-4">
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h3 class="text-sm font-semibold">任意 Frostbite TypeInfo 字段覆写 ({tuning.fields.length}/128)</h3>
+            <p class="text-xs text-bf-muted mt-0.5">支持点号多级指针反射（如 <code class="font-mono text-bf-text">ImpactFlame.DamageOverTime.AoERadius</code>）；工作台生成的专属规则也会透明显示在此。</p>
+          </div>
+          <button
+            type="button"
+            onclick={() => addCustomFieldForWeapon('*')}
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-bf-brass hover:bg-bf-brass-bright text-[#0b0e12] cursor-pointer"
+          >
+            <Plus class="w-3.5 h-3.5" /> 添加字段规则
+          </button>
+        </div>
+
+        <!-- Sample chips -->
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span class="text-xs text-bf-muted mr-1">快捷示例：</span>
+          {#each FIELD_SAMPLES as sample (sample.label)}
+            <button
+              type="button"
+              onclick={() => {
+                if (tuning.fields.length >= 128) return;
+                store.ensureTuningEnabled();
+                tuning.fields.push({
+                  target: sample.target,
+                  root_obj: sample.root_obj,
+                  path: sample.path,
+                  op: sample.op,
+                  value: sample.value,
+                });
+              }}
+              class="px-2.5 py-1 rounded-md text-xs bg-white/5 hover:bg-bf-brass/18 text-bf-text hover:text-bf-brass-bright border border-white/8 cursor-pointer"
+            >
+              + {sample.label}
+            </button>
+          {/each}
+        </div>
+
+        <datalist id="bf1TuningTargets">
+          {#each datalistOptions as opt (opt.id)}
+            <option value={opt.id}>{opt.label}</option>
+          {/each}
+        </datalist>
+
+        {#if tuning.fields.length === 0}
+          <div class="py-10 text-center text-xs text-bf-muted bf-surface">
+            暂无 TypeInfo 字段规则。可在上方点击快捷示例，或在「单武器分型工作台」中调节特殊武器参数自动生成。
+          </div>
+        {:else}
+          <div class="space-y-2 overflow-x-auto">
+            <div class="grid grid-cols-12 gap-2 px-2 text-[11px] font-medium text-bf-muted min-w-[740px]">
+              <span class="col-span-3">目标武器 (* 或 ID)</span>
+              <span class="col-span-2">根对象</span>
+              <span class="col-span-4">点号字段路径</span>
+              <span class="col-span-1">运算</span>
+              <span class="col-span-1">数值</span>
+              <span class="col-span-1 text-right">操作</span>
+            </div>
+
+            {#each tuning.fields as fr, idx (idx)}
+              <div class="grid grid-cols-12 gap-2 items-center bf-surface p-2 min-w-[740px]">
+                <input
+                  type="text"
+                  list="bf1TuningTargets"
+                  class="col-span-3 bf-input px-2 py-1.5 text-xs font-mono"
+                  bind:value={fr.target}
+                  placeholder="* 或 U_MP18_Factory"
+                />
+                <select class="col-span-2 bf-input px-2 py-1.5 text-xs font-mono" bind:value={fr.root_obj}>
+                  {#each TUNING_ROOT_OBJS as ro (ro)}
+                    <option value={ro}>{ro}</option>
+                  {/each}
+                </select>
+                <input
+                  type="text"
+                  class="col-span-4 bf-input px-2 py-1.5 text-xs font-mono"
+                  bind:value={fr.path}
+                  placeholder="FireLogic.RateOfFire"
+                />
+                <select class="col-span-1 bf-input px-1.5 py-1.5 text-xs font-mono" bind:value={fr.op}>
+                  <option value="mul">× mul</option>
+                  <option value="set">= set</option>
+                </select>
+                <input
+                  type="number"
+                  step="any"
+                  class="col-span-1 bf-input px-2 py-1.5 text-xs font-mono text-right tabular-nums"
+                  bind:value={fr.value}
+                />
+                <div class="col-span-1 flex justify-end">
+                  <button
+                    type="button"
+                    onclick={() => tuning.fields.splice(idx, 1)}
+                    class="p-1.5 rounded bg-bf-danger/12 hover:bg-bf-danger/25 text-bf-danger border border-bf-danger/30 cursor-pointer"
+                    title="删除此规则"
+                  >
+                    <Trash2 class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {/if}
+  </div>
+{/if}

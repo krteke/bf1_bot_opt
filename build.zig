@@ -24,6 +24,11 @@ pub fn build(b: *std.Build) void {
         "proton-dir",
         "Optional Proton directory or x86_64-windows Wine DLL directory for `zig build check`",
     );
+    const skip_ui = b.option(
+        bool,
+        "skip-ui",
+        "Skip running `pnpm --dir panel/ui build` before building bf1-panel (requires existing panel/ui/dist)",
+    ) orelse false;
 
     const version = std.mem.trim(u8, @embedFile("VERSION"), " \t\r\n");
     const product_version = b.fmt("{s}-linux-zig", .{version});
@@ -95,9 +100,17 @@ pub fn build(b: *std.Build) void {
     dll_step.dependOn(&install_dll.step);
     b.getInstallStep().dependOn(&install_dll.step);
 
-    // ---- 2. bf1-panel (native Linux standalone binary with embedded UI & data) ----
-    const assets_mod = b.createModule(.{
-        .root_source_file = b.path("panel/assets.zig"),
+    // ---- 2. Frontend UI bundle (`zig build ui`) & bf1-panel (native Linux standalone binary) ----
+    const run_ui = b.addSystemCommand(&.{ "pnpm", "--dir", "panel/ui", "build" });
+    run_ui.setCwd(b.path("."));
+    const ui_step = b.step("ui", "Build Svelte 5 + Tailwind CSS frontend into panel/ui/dist via pnpm");
+    ui_step.dependOn(&run_ui.step);
+
+    const data_assets_mod = b.createModule(.{
+        .root_source_file = b.path("panel/data_assets.zig"),
+    });
+    const ui_assets_mod = b.createModule(.{
+        .root_source_file = b.path("panel/ui_assets.zig"),
     });
     const panel_mod = b.createModule(.{
         .root_source_file = b.path("panel/src/main.zig"),
@@ -107,14 +120,18 @@ pub fn build(b: *std.Build) void {
     });
     panel_mod.addImport("shm", shm_mod);
     panel_mod.addImport("protocol", protocol_mod);
-    panel_mod.addImport("assets", assets_mod);
+    panel_mod.addImport("data_assets", data_assets_mod);
+    panel_mod.addImport("ui_assets", ui_assets_mod);
 
     const panel_exe = b.addExecutable(.{
         .name = "bf1-panel",
         .root_module = panel_mod,
     });
+    if (!skip_ui) {
+        panel_exe.step.dependOn(&run_ui.step);
+    }
     const install_panel = b.addInstallArtifact(panel_exe, .{});
-    const panel_step = b.step("panel", "Build standalone native Linux bf1-panel binary");
+    const panel_step = b.step("panel", "Build standalone native Linux bf1-panel binary (builds UI first unless -Dskip-ui)");
     panel_step.dependOn(&install_panel.step);
     b.getInstallStep().dependOn(&install_panel.step);
 
@@ -169,7 +186,7 @@ pub fn build(b: *std.Build) void {
     });
     cfg_test_mod.addImport("shm", shm_mod);
     cfg_test_mod.addImport("protocol", protocol_mod);
-    cfg_test_mod.addImport("assets", assets_mod);
+    cfg_test_mod.addImport("data_assets", data_assets_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "config_store_test", .root_module = cfg_test_mod })).step);
 
     const live_test_mod = b.createModule(.{
@@ -188,6 +205,6 @@ pub fn build(b: *std.Build) void {
     });
     tuning_store_test_mod.addImport("shm", shm_mod);
     tuning_store_test_mod.addImport("protocol", protocol_mod);
-    tuning_store_test_mod.addImport("assets", assets_mod);
+    tuning_store_test_mod.addImport("data_assets", data_assets_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .name = "tuning_store_test", .root_module = tuning_store_test_mod })).step);
 }

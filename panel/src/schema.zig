@@ -2,10 +2,10 @@
 
 const std = @import("std");
 const protocol = @import("protocol");
-const assets = @import("assets");
+const data_assets = @import("data_assets");
 
-pub const EQUIPMENT_JSON_RAW = assets.class_equipment_json;
-pub const DEFAULT_NAMES_RAW = assets.multiplayer_names_txt;
+pub const EQUIPMENT_JSON_RAW = data_assets.class_equipment_json;
+pub const DEFAULT_NAMES_RAW = data_assets.multiplayer_names_txt;
 
 pub const KnownBinary = protocol.KnownBinary;
 pub const KNOWN_DLLS = protocol.KNOWN_DLLS;
