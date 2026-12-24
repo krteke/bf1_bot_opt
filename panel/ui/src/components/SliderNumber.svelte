@@ -8,8 +8,8 @@
     desc?: string;
     preview?: string;
     value: number;
-    min: number;
-    max: number;
+    min?: number;
+    max?: number;
     sliderMax?: number;
     step?: number;
     defaultValue?: number;
@@ -24,7 +24,7 @@
     desc = '',
     preview = '',
     value,
-    min,
+    min = 0,
     max,
     sliderMax,
     step = 0.05,
@@ -34,21 +34,27 @@
     onchange,
   }: Props = $props();
 
-  const effSliderMax = $derived(sliderMax ?? Math.min(max, 5));
+  const effSliderMax = $derived(sliderMax ?? (max !== undefined ? Math.min(max, 5) : 5));
   const modified = $derived(
     defaultValue === 1 ? !isNearOne(value) : Math.abs(value - defaultValue) > 1e-4,
   );
-  const clampedSlider = $derived(Math.min(effSliderMax, Math.max(min, Number.isFinite(value) ? value : defaultValue)));
+  const clampedSlider = $derived(
+    Math.min(effSliderMax, Math.max(min, Number.isFinite(value) ? value : defaultValue)),
+  );
 
   function handleNumeric(raw: string) {
-    const n = Number(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    let n = Number(trimmed);
     if (!Number.isFinite(n)) return;
-    onchange(Math.min(max, Math.max(min, n)));
+    if (n < min) n = min;
+    if (max !== undefined && n > max) n = max;
+    onchange(n);
   }
 
   function formatVal(v: number): string {
     if (!Number.isFinite(v)) return String(defaultValue);
-    return Number(v.toFixed(3)).toString();
+    return Number(v.toFixed(4)).toString();
   }
 </script>
 
@@ -107,11 +113,14 @@
     />
     <input
       type="number"
-      class="bf-input w-20 px-2 py-1 text-right font-mono tabular-nums text-xs"
+      class="bf-input w-24 px-2 py-1 text-right font-mono tabular-nums text-xs"
       {min}
-      {max}
-      step={step}
+      max={max}
+      step="any"
       value={formatVal(value)}
+      title={max === undefined
+        ? `滑块范围 ${min}–${effSliderMax}，输入框可直接填写更大数值`
+        : `范围 ${min}–${max}`}
       onchange={(e) => handleNumeric((e.currentTarget as HTMLInputElement).value)}
     />
   </div>

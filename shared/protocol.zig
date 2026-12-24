@@ -313,24 +313,26 @@ pub const TuningFloatRange = struct {
 
 /// Canonical 17 float tuning channels shared between `dinput8.dll` and `bf1-panel`.
 /// Order matches the pipe-delimited columns in `weapon|target|apply_to|...`.
+/// Upper cap is a generous f32-overflow guard rather than an artificial gameplay limit;
+/// `rof`/`mag` keep a positive floor (0.001) to prevent divide-by-zero or empty-mag locks.
 pub const TUNING_CHANNELS = [_]TuningFloatRange{
-    .{ .global_key = "damage_human", .weapon_key = "dmg_h", .min = 0.05, .max = 50.0 },
-    .{ .global_key = "damage_bot", .weapon_key = "dmg_b", .min = 0.05, .max = 50.0 },
-    .{ .global_key = "blast_radius_human", .weapon_key = "br_h", .min = 0.1, .max = 20.0 },
-    .{ .global_key = "blast_radius_bot", .weapon_key = "br_b", .min = 0.1, .max = 20.0 },
-    .{ .global_key = "blast_damage_human", .weapon_key = "bd_h", .min = 0.05, .max = 50.0 },
-    .{ .global_key = "blast_damage_bot", .weapon_key = "bd_b", .min = 0.05, .max = 50.0 },
-    .{ .global_key = "blast_impulse_human", .weapon_key = "bi_h", .min = 0.0, .max = 50.0 },
-    .{ .global_key = "blast_impulse_bot", .weapon_key = "bi_b", .min = 0.0, .max = 50.0 },
-    .{ .global_key = "rof_mult", .weapon_key = "rof", .min = 0.1, .max = 20.0 },
-    .{ .global_key = "mag_mult", .weapon_key = "mag", .min = 0.1, .max = 50.0 },
-    .{ .global_key = "reload_mult", .weapon_key = "reload", .min = 0.1, .max = 10.0 },
-    .{ .global_key = "overheat_mult", .weapon_key = "overheat", .min = 0.0, .max = 10.0 },
-    .{ .global_key = "recoil_mult", .weapon_key = "recoil", .min = 0.0, .max = 10.0 },
-    .{ .global_key = "spread_mult", .weapon_key = "spread", .min = 0.0, .max = 10.0 },
-    .{ .global_key = "speed_mult", .weapon_key = "speed", .min = 0.1, .max = 10.0 },
-    .{ .global_key = "gravity_mult", .weapon_key = "grav", .min = 0.0, .max = 10.0 },
-    .{ .global_key = "drag_mult", .weapon_key = "drag", .min = 0.0, .max = 10.0 },
+    .{ .global_key = "damage_human", .weapon_key = "dmg_h", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "damage_bot", .weapon_key = "dmg_b", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "blast_radius_human", .weapon_key = "br_h", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "blast_radius_bot", .weapon_key = "br_b", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "blast_damage_human", .weapon_key = "bd_h", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "blast_damage_bot", .weapon_key = "bd_b", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "blast_impulse_human", .weapon_key = "bi_h", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "blast_impulse_bot", .weapon_key = "bi_b", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "rof_mult", .weapon_key = "rof", .min = 0.001, .max = 100000.0 },
+    .{ .global_key = "mag_mult", .weapon_key = "mag", .min = 0.001, .max = 100000.0 },
+    .{ .global_key = "reload_mult", .weapon_key = "reload", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "overheat_mult", .weapon_key = "overheat", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "recoil_mult", .weapon_key = "recoil", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "spread_mult", .weapon_key = "spread", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "speed_mult", .weapon_key = "speed", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "gravity_mult", .weapon_key = "grav", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "drag_mult", .weapon_key = "drag", .min = 0.0, .max = 100000.0 },
 };
 
 pub inline fn nearOne(v: f32) bool {

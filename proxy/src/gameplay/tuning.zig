@@ -493,7 +493,7 @@ fn applyFfdEbx(ffd: Addr, ebx: protocol.EbxMults) u32 {
         if (reflect.patchPath(ffd, "FireLogic.RateOfFire", true, ebx.rof)) applied += 1;
         if (reflect.patchPath(ffd, "FireLogic.RateOfFireForBurst", true, ebx.rof)) applied += 1;
         if (reflect.patchPath(ffd, "FireLogic.BurstsPerMinute", true, ebx.rof)) applied += 1;
-        if (reflect.patchPath(ffd, "FireLogic.BoltAction.BoltActionTime", true, 1.0 / @as(f64, ebx.rof))) applied += 1;
+        if (ebx.rof > 0.0 and reflect.patchPath(ffd, "FireLogic.BoltAction.BoltActionTime", true, 1.0 / @as(f64, ebx.rof))) applied += 1;
     }
     if (!protocol.nearOne(ebx.mag)) {
         if (reflect.patchPath(ffd, "Ammo.MagazineCapacity", true, ebx.mag)) applied += 1;
@@ -576,7 +576,7 @@ fn applyModifierEbx(mod_ptr: Addr, ebx: protocol.EbxMults) u32 {
     if (!protocol.nearOne(ebx.rof)) {
         if (reflect.patchPath(mod_ptr, "RateOfFire", true, ebx.rof)) applied += 1;
         if (reflect.patchPath(mod_ptr, "RateOfFireForBurst", true, ebx.rof)) applied += 1;
-        if (reflect.patchPath(mod_ptr, "AltBoltActionTime", true, 1.0 / @as(f64, ebx.rof))) applied += 1;
+        if (ebx.rof > 0.0 and reflect.patchPath(mod_ptr, "AltBoltActionTime", true, 1.0 / @as(f64, ebx.rof))) applied += 1;
     }
     if (!protocol.nearOne(ebx.mag)) {
         if (reflect.patchPath(mod_ptr, "MagazineCapacity", true, ebx.mag)) applied += 1;

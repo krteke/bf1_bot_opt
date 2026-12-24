@@ -51,13 +51,12 @@
     hk: keyof TuningGlobal;
     bk: keyof TuningGlobal;
     min: number;
-    max: number;
     sliderMax: number;
   }[] = [
-    { label: '伤害倍率', hk: 'damage_human', bk: 'damage_bot', min: 0.05, max: 50, sliderMax: 5 },
-    { label: '爆炸半径', hk: 'blast_radius_human', bk: 'blast_radius_bot', min: 0.1, max: 20, sliderMax: 4 },
-    { label: '爆炸伤害', hk: 'blast_damage_human', bk: 'blast_damage_bot', min: 0.05, max: 50, sliderMax: 5 },
-    { label: '爆炸冲量', hk: 'blast_impulse_human', bk: 'blast_impulse_bot', min: 0, max: 50, sliderMax: 5 },
+    { label: '伤害倍率', hk: 'damage_human', bk: 'damage_bot', min: 0, sliderMax: 5 },
+    { label: '爆炸半径', hk: 'blast_radius_human', bk: 'blast_radius_bot', min: 0, sliderMax: 5 },
+    { label: '爆炸伤害', hk: 'blast_damage_human', bk: 'blast_damage_bot', min: 0, sliderMax: 5 },
+    { label: '爆炸冲量', hk: 'blast_impulse_human', bk: 'blast_impulse_bot', min: 0, sliderMax: 5 },
   ];
 
   const APPLY_MODES: { value: TuningApplyTo; label: string }[] = [
@@ -758,9 +757,9 @@
                         desc={sf.desc}
                         preview={formatLivePreview(liveOrigVal, curVal, sf.liveUnit, sf.liveRoundInt)}
                         value={curVal}
-                        min={sf.min ?? 0.1}
-                        max={sf.max ?? 10}
-                        sliderMax={sf.sliderMax ?? 4}
+                        min={sf.min ?? 0}
+                        max={sf.max}
+                        sliderMax={sf.sliderMax ?? 5}
                         step={sf.step ?? 0.1}
                         onchange={(v) => store.setManagedSpecialField(target, sf, v)}
                       />
@@ -798,9 +797,9 @@
                       desc={sf.desc}
                       preview={formatLivePreview(liveOrigVal, curVal, sf.liveUnit, sf.liveRoundInt)}
                       value={curVal}
-                      min={sf.min ?? 0.1}
-                      max={sf.max ?? 10}
-                      sliderMax={sf.sliderMax ?? 4}
+                      min={sf.min ?? 0}
+                      max={sf.max}
+                      sliderMax={sf.sliderMax ?? 5}
                       step={sf.step ?? 0.1}
                       onchange={(v) => store.setManagedSpecialField(target, sf, v)}
                     />
@@ -835,37 +834,37 @@
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {#if profile.showDamage}
                     {#if selectedWeapon.apply_to === 'both'}
-                      <SliderNumber label="伤害倍率 (真人+人机)" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_h * (tuning.global.damage_human || 1), '起始伤')} value={selectedWeapon.dmg_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
+                      <SliderNumber label="伤害倍率 (真人+人机)" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_h * (tuning.global.damage_human || 1), '起始伤')} value={selectedWeapon.dmg_h} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
                     {:else if selectedWeapon.apply_to === 'human_only'}
-                      <SliderNumber label="仅真人伤害" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_h * (tuning.global.damage_human || 1), '起始伤')} value={selectedWeapon.dmg_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
+                      <SliderNumber label="仅真人伤害" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_h * (tuning.global.damage_human || 1), '起始伤')} value={selectedWeapon.dmg_h} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
                     {:else if selectedWeapon.apply_to === 'bot_only'}
-                      <SliderNumber label="仅人机伤害" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_b * (tuning.global.damage_bot || 1), '起始伤')} value={selectedWeapon.dmg_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_b', v)} />
+                      <SliderNumber label="仅人机伤害" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_b * (tuning.global.damage_bot || 1), '起始伤')} value={selectedWeapon.dmg_b} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_b', v)} />
                     {:else}
-                      <SliderNumber label="真人伤害倍率" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_h * (tuning.global.damage_human || 1), '起始伤')} value={selectedWeapon.dmg_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
-                      <SliderNumber label="人机伤害倍率" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_b * (tuning.global.damage_bot || 1), '起始伤')} value={selectedWeapon.dmg_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_b', v)} />
+                      <SliderNumber label="真人伤害倍率" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_h * (tuning.global.damage_human || 1), '起始伤')} value={selectedWeapon.dmg_h} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_h', v)} />
+                      <SliderNumber label="人机伤害倍率" preview={formatLivePreview(liveWeapon?.orig.start_damage, selectedWeapon.dmg_b * (tuning.global.damage_bot || 1), '起始伤')} value={selectedWeapon.dmg_b} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('dmg_b', v)} />
                     {/if}
                   {/if}
 
                   {#if profile.showBlast}
                     {#if selectedWeapon.apply_to === 'both'}
-                      <SliderNumber label="爆炸半径 (同步)" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_h * (tuning.global.blast_radius_human || 1), 'm')} value={selectedWeapon.br_h} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
-                      <SliderNumber label="爆炸伤害 (同步)" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_h * (tuning.global.blast_damage_human || 1))} value={selectedWeapon.bd_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
-                      <SliderNumber label="爆炸冲量 (同步)" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_h * (tuning.global.blast_impulse_human || 1))} value={selectedWeapon.bi_h} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
+                      <SliderNumber label="爆炸半径 (同步)" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_h * (tuning.global.blast_radius_human || 1), 'm')} value={selectedWeapon.br_h} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
+                      <SliderNumber label="爆炸伤害 (同步)" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_h * (tuning.global.blast_damage_human || 1))} value={selectedWeapon.bd_h} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
+                      <SliderNumber label="爆炸冲量 (同步)" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_h * (tuning.global.blast_impulse_human || 1))} value={selectedWeapon.bi_h} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
                     {:else if selectedWeapon.apply_to === 'human_only'}
-                      <SliderNumber label="仅真人爆炸半径" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_h * (tuning.global.blast_radius_human || 1), 'm')} value={selectedWeapon.br_h} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
-                      <SliderNumber label="仅真人爆炸伤害" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_h * (tuning.global.blast_damage_human || 1))} value={selectedWeapon.bd_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
-                      <SliderNumber label="仅真人爆炸冲量" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_h * (tuning.global.blast_impulse_human || 1))} value={selectedWeapon.bi_h} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
+                      <SliderNumber label="仅真人爆炸半径" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_h * (tuning.global.blast_radius_human || 1), 'm')} value={selectedWeapon.br_h} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
+                      <SliderNumber label="仅真人爆炸伤害" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_h * (tuning.global.blast_damage_human || 1))} value={selectedWeapon.bd_h} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
+                      <SliderNumber label="仅真人爆炸冲量" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_h * (tuning.global.blast_impulse_human || 1))} value={selectedWeapon.bi_h} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
                     {:else if selectedWeapon.apply_to === 'bot_only'}
-                      <SliderNumber label="仅人机爆炸半径" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_b * (tuning.global.blast_radius_bot || 1), 'm')} value={selectedWeapon.br_b} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_b', v)} />
-                      <SliderNumber label="仅人机爆炸伤害" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_b * (tuning.global.blast_damage_bot || 1))} value={selectedWeapon.bd_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_b', v)} />
-                      <SliderNumber label="仅人机爆炸冲量" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_b * (tuning.global.blast_impulse_bot || 1))} value={selectedWeapon.bi_b} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_b', v)} />
+                      <SliderNumber label="仅人机爆炸半径" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_b * (tuning.global.blast_radius_bot || 1), 'm')} value={selectedWeapon.br_b} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('br_b', v)} />
+                      <SliderNumber label="仅人机爆炸伤害" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_b * (tuning.global.blast_damage_bot || 1))} value={selectedWeapon.bd_b} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_b', v)} />
+                      <SliderNumber label="仅人机爆炸冲量" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_b * (tuning.global.blast_impulse_bot || 1))} value={selectedWeapon.bi_b} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_b', v)} />
                     {:else}
-                      <SliderNumber label="真人爆炸半径" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_h * (tuning.global.blast_radius_human || 1), 'm')} value={selectedWeapon.br_h} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
-                      <SliderNumber label="人机爆炸半径" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_b * (tuning.global.blast_radius_bot || 1), 'm')} value={selectedWeapon.br_b} min={0.1} max={20} sliderMax={4} step={0.1} onchange={(v) => updateWeaponCombat('br_b', v)} />
-                      <SliderNumber label="真人爆炸伤害" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_h * (tuning.global.blast_damage_human || 1))} value={selectedWeapon.bd_h} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
-                      <SliderNumber label="人机爆炸伤害" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_b * (tuning.global.blast_damage_bot || 1))} value={selectedWeapon.bd_b} min={0.05} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_b', v)} />
-                      <SliderNumber label="真人爆炸冲量" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_h * (tuning.global.blast_impulse_human || 1))} value={selectedWeapon.bi_h} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
-                      <SliderNumber label="人机爆炸冲量" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_b * (tuning.global.blast_impulse_bot || 1))} value={selectedWeapon.bi_b} min={0} max={50} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_b', v)} />
+                      <SliderNumber label="真人爆炸半径" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_h * (tuning.global.blast_radius_human || 1), 'm')} value={selectedWeapon.br_h} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('br_h', v)} />
+                      <SliderNumber label="人机爆炸半径" preview={formatLivePreview(liveWeapon?.orig.blast_radius, selectedWeapon.br_b * (tuning.global.blast_radius_bot || 1), 'm')} value={selectedWeapon.br_b} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('br_b', v)} />
+                      <SliderNumber label="真人爆炸伤害" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_h * (tuning.global.blast_damage_human || 1))} value={selectedWeapon.bd_h} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_h', v)} />
+                      <SliderNumber label="人机爆炸伤害" preview={formatLivePreview(liveWeapon?.orig.blast_damage, selectedWeapon.bd_b * (tuning.global.blast_damage_bot || 1))} value={selectedWeapon.bd_b} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bd_b', v)} />
+                      <SliderNumber label="真人爆炸冲量" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_h * (tuning.global.blast_impulse_human || 1))} value={selectedWeapon.bi_h} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_h', v)} />
+                      <SliderNumber label="人机爆炸冲量" preview={formatLivePreview(liveWeapon?.orig.blast_impulse, selectedWeapon.bi_b * (tuning.global.blast_impulse_bot || 1))} value={selectedWeapon.bi_b} min={0} sliderMax={5} step={0.1} onchange={(v) => updateWeaponCombat('bi_b', v)} />
                     {/if}
                   {/if}
                 </div>
@@ -893,7 +892,6 @@
                       preview={formatEbxLivePreview(k, liveWeapon?.orig, effMult)}
                       value={selectedWeapon[k]}
                       min={spec.min}
-                      max={spec.max}
                       sliderMax={spec.sliderMax}
                       step={spec.step}
                       onchange={(v) => {
@@ -936,7 +934,6 @@
                   label={`真人 ${pair.label}`}
                   value={tuning.global[pair.hk]}
                   min={pair.min}
-                  max={pair.max}
                   sliderMax={pair.sliderMax}
                   step={0.1}
                   onchange={(v) => {
@@ -949,7 +946,6 @@
                   label={`人机 ${pair.label}`}
                   value={tuning.global[pair.bk]}
                   min={pair.min}
-                  max={pair.max}
                   sliderMax={pair.sliderMax}
                   step={0.1}
                   onchange={(v) => {
@@ -985,7 +981,6 @@
                 hint={ch.hint}
                 value={tuning.global[ch.globalKey]}
                 min={ch.min}
-                max={ch.max}
                 sliderMax={ch.sliderMax}
                 step={ch.step}
                 onchange={(v) => {
