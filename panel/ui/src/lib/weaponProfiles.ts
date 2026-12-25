@@ -22,6 +22,16 @@ export type WeaponArchetypeId =
   | 'melee'
   | 'gadget_utility';
 
+export type ShadowBotChannelKey = 'rof_b' | 'mag_b' | 'reload_b' | 'overheat_b' | 'recoil_b' | 'spread_b';
+export type GlobalBotEbxKey =
+  | 'rof_mult_bot'
+  | 'mag_mult_bot'
+  | 'reload_mult_bot'
+  | 'overheat_mult_bot'
+  | 'recoil_mult_bot'
+  | 'spread_mult_bot';
+export type GlobalNumericKey = Exclude<keyof TuningGlobal, 'weapon_apply_to'>;
+
 export type WeaponChannelKey =
   | 'dmg_h'
   | 'dmg_b'
@@ -39,11 +49,15 @@ export type WeaponChannelKey =
   | 'spread'
   | 'speed'
   | 'grav'
-  | 'drag';
+  | 'drag'
+  | ShadowBotChannelKey;
 
 export interface EbxChannelSpec {
   key: 'rof' | 'mag' | 'reload' | 'overheat' | 'recoil' | 'spread' | 'speed' | 'grav' | 'drag';
-  globalKey: keyof TuningGlobal;
+  globalKey: GlobalNumericKey;
+  shadowIsolated: boolean;
+  botKey?: ShadowBotChannelKey;
+  globalBotKey?: GlobalBotEbxKey;
   label: string;
   hint: string;
   min: number;
@@ -52,15 +66,15 @@ export interface EbxChannelSpec {
 }
 
 export const EBX_CHANNELS: EbxChannelSpec[] = [
-  { key: 'rof', globalKey: 'rof_mult', label: '射速倍率', hint: '>1 更快', min: 0.001, sliderMax: 5, step: 0.05 },
-  { key: 'mag', globalKey: 'mag_mult', label: '弹匣 / 携带量', hint: '>1 更多', min: 0.001, sliderMax: 5, step: 0.1 },
-  { key: 'reload', globalKey: 'reload_mult', label: '换弹时间', hint: '<1 更快', min: 0, sliderMax: 3, step: 0.05 },
-  { key: 'overheat', globalKey: 'overheat_mult', label: '过热热量', hint: '<1 更难过热', min: 0, sliderMax: 3, step: 0.05 },
-  { key: 'recoil', globalKey: 'recoil_mult', label: '后坐力', hint: '<1 更稳', min: 0, sliderMax: 3, step: 0.05 },
-  { key: 'spread', globalKey: 'spread_mult', label: '散布精度', hint: '<1 更准', min: 0, sliderMax: 3, step: 0.05 },
-  { key: 'speed', globalKey: 'speed_mult', label: '弹丸初速', hint: '>1 更快', min: 0, sliderMax: 4, step: 0.05 },
-  { key: 'grav', globalKey: 'gravity_mult', label: '弹丸重力', hint: '0 无下坠', min: 0, sliderMax: 3, step: 0.05 },
-  { key: 'drag', globalKey: 'drag_mult', label: '空气阻力', hint: '0 无减速', min: 0, sliderMax: 3, step: 0.05 },
+  { key: 'rof', globalKey: 'rof_mult', shadowIsolated: true, botKey: 'rof_b', globalBotKey: 'rof_mult_bot', label: '射速倍率', hint: '>1 更快', min: 0.001, sliderMax: 5, step: 0.05 },
+  { key: 'mag', globalKey: 'mag_mult', shadowIsolated: true, botKey: 'mag_b', globalBotKey: 'mag_mult_bot', label: '弹匣 / 携带量', hint: '>1 更多 · 即时刷新', min: 0.001, sliderMax: 5, step: 0.1 },
+  { key: 'reload', globalKey: 'reload_mult', shadowIsolated: true, botKey: 'reload_b', globalBotKey: 'reload_mult_bot', label: '换弹时间', hint: '<1 更快', min: 0, sliderMax: 3, step: 0.05 },
+  { key: 'overheat', globalKey: 'overheat_mult', shadowIsolated: true, botKey: 'overheat_b', globalBotKey: 'overheat_mult_bot', label: '过热热量', hint: '<1 更难过热', min: 0, sliderMax: 3, step: 0.05 },
+  { key: 'recoil', globalKey: 'recoil_mult', shadowIsolated: true, botKey: 'recoil_b', globalBotKey: 'recoil_mult_bot', label: '后坐力', hint: '<1 更稳', min: 0, sliderMax: 3, step: 0.05 },
+  { key: 'spread', globalKey: 'spread_mult', shadowIsolated: true, botKey: 'spread_b', globalBotKey: 'spread_mult_bot', label: '散布精度', hint: '<1 更准', min: 0, sliderMax: 3, step: 0.05 },
+  { key: 'speed', globalKey: 'speed_mult', shadowIsolated: false, label: '弹丸初速', hint: '>1 更快（共享）', min: 0, sliderMax: 4, step: 0.05 },
+  { key: 'grav', globalKey: 'gravity_mult', shadowIsolated: false, label: '弹丸重力', hint: '0 无下坠（共享）', min: 0, sliderMax: 3, step: 0.05 },
+  { key: 'drag', globalKey: 'drag_mult', shadowIsolated: false, label: '空气阻力', hint: '0 无减速（共享）', min: 0, sliderMax: 3, step: 0.05 },
 ];
 
 export const EBX_CHANNEL_MAP = Object.fromEntries(
@@ -1104,7 +1118,28 @@ export function createDefaultWeaponRule(target: string): TuningWeaponRule {
     speed: 1,
     grav: 1,
     drag: 1,
+    rof_b: 1,
+    mag_b: 1,
+    reload_b: 1,
+    overheat_b: 1,
+    recoil_b: 1,
+    spread_b: 1,
   };
+}
+
+export function effectiveGlobalEbxMult(
+  global: TuningGlobal,
+  spec: EbxChannelSpec,
+  side: 'human' | 'bot',
+): number {
+  if (!spec.shadowIsolated || !spec.globalBotKey) {
+    return global[spec.globalKey] ?? 1;
+  }
+  const mode = global.weapon_apply_to ?? 'both';
+  if (mode === 'both') return global[spec.globalKey] ?? 1;
+  if (mode === 'human_only') return side === 'human' ? (global[spec.globalKey] ?? 1) : 1;
+  if (mode === 'bot_only') return side === 'bot' ? (global[spec.globalBotKey] ?? 1) : 1;
+  return side === 'human' ? (global[spec.globalKey] ?? 1) : (global[spec.globalBotKey] ?? 1);
 }
 
 export function findManagedFieldRule(
@@ -1128,6 +1163,7 @@ export function countModifiedWeaponChannels(rule: TuningWeaponRule, fields: Tuni
   const keys: WeaponChannelKey[] = [
     'dmg_h', 'dmg_b', 'br_h', 'br_b', 'bd_h', 'bd_b', 'bi_h', 'bi_b',
     'rof', 'mag', 'reload', 'overheat', 'recoil', 'spread', 'speed', 'grav', 'drag',
+    'rof_b', 'mag_b', 'reload_b', 'overheat_b', 'recoil_b', 'spread_b',
   ];
   for (const k of keys) {
     if (!isNearOne(rule[k])) n++;

@@ -234,18 +234,19 @@
 | `ServerSoldierEntity` | vtable `0x2c6c608` | `+0x210` `HealthComponent*`，`+0x288` `ServerPlayer*`，`+0x8e0` `ServerSoldierWeaponsComponent*` |
 | `ServerSoldierWeaponsComponent` | vtable `0x2c69858`（`ClassInfo 0x3e86db0`） | `+0x7c0..+0x7c8` `[begin, end]` 为 `ServerSoldierWeapon*` 指针数组（上限 `0x200` 字节 = **64 个槽位**；包含由 `AddCloneWeaponToSlot` 生成、在玩家 `0x60` 物品栏中可能无对应 `asset` 的克隆武器槽位） |
 | `ServerSoldierWeapon` | vtable `0x2c6e6b8` | `+0x30` `SoldierWeaponData*`，`+0x288` → `+0x2f0` 为 `WeaponFiring*` |
-| `WeaponFiring` | vtable `0x2dfbcc8`（ctor `0x1ad7d10`） | `+0x130` `WeaponFiringData*`，`+0x138` `&PrimaryFire->Ammo`（`ffd + 0x268`），`+0x140` 关联 sway/unlock |
+| `WeaponFiring` | vtable `0x2dfbcc8`（size `0x2d0`，ctor `0x1ad7e20`，`~WeaponFiring 0x1ad88d0`，factory `0x1adb6f0`） | `+0x130` **`WeaponFiringData*`**（非拥有指针，dtor 不释放），`+0x138` **`&PrimaryFire->Ammo`**（`ffd + 0x268`，非拥有），`+0x140` `WeaponModifier`/创建数据（带引用计数），`+0x148` **`GunSway*`**（`vtable 0x2c7c878`），`+0x1D0` 缓存 `AutoReplenishDelay`，**`+0x1F4`** 缓存 `m_fireInterval` (`60.0 / RateOfFire`)，**`+0x1F8`** 缓存 `m_burstFireInterval` (`60.0 / RateOfFireForBurst`)，**`+0x220`** **`i32 m_projectilesLoaded`**（getter `0x1ae6ad0`），**`+0x224`** **`i32 m_projectilesInMagazines`**（getter `0x1ae6bc0`），`+0x248` `i32 m_ammoOverride`（`-1` 未覆写），`+0x278` `WeaponModifier*`（`+0x80` → `WeaponMagazineModifier*`：`+0x18 cap`, `+0x1C mags`），`+0x2A4` 缓存 `HeatPerBullet`，`+0x2AC` 缓存 `HeatDropPerSecond`，`+0x2B0` 缓存 `OverHeatPenaltyTime`，`+0x2B4` 缓存 `OverHeatThreshold`，`+0x2B8` 缓存 `OverHeatDropDelay` |
+| `GunSway` | vtable `0x2c7c878`（size `0x1e0`，ctor `0x1415be0`，`~GunSway 0x1417b00` (`vtable[+0xc8]`)，create `0x141fe30`，工厂注册 `0x1ae84b0` 表 `0x3adee58`） | **`+0x08`** **`GunSwayData*`**（非拥有指针，dtor 不释放），**`+0x110`** 内嵌子对象首成员 **`GunSwayData*`**（ctor `0x13be240`，同样非拥有指针） |
 | `ServerWeaponFiring` | vtable `0x2dff798`（调用 `0x1ad7d10` 于 `0x1af2738`） | 内嵌 `WeaponFiring` 于 `+0x58` |
 
 ### 3.2 客户端（Client，用于 `UseDedicatedServer=1` 双开同步与 Solo）
 | 名称 | RVA / 偏移 | 说明 |
 | --- | --- | --- |
 | `ClientGameContext` 单例指针 | `host + 0x37f4758` | `+0x30` level link（客户端换图检测，`getLevel` 函数在 `0xb3f640`：`link - 0xc8`），`+0x68` `ClientPlayerManager*` |
-| `getLocalClientPlayer()` | `host + 0x6e3d60` | 零参辅助函数，内部调 `0xb3eb30` + `ClientPlayerManager::getLocalPlayer(0)` (`0xb7ebf0`，自动处理 BF1 XOR 指针混淆 `0x28501187`/`0x9ad05e0b`) |
-| `ClientPlayer::getControllable()` | `host + 0xb7a250` | 解 `WeakPtr` `[rcx + 0x1d28]` 返回 `ClientControllableEntity*` / `ClientSoldierEntity*` |
+| `getLocalClientPlayer()` | `host + 0x6e3d60` | 零参辅助函数（前 8 字节 `\x40\x57\x48\x83\xec\x30\x48\xc7`），内部调 `0xb3eb30` + `ClientPlayerManager::getLocalPlayer(0)` (`0xb7ebf0`)；调用前需确认 `ClientGameContext != 0` 且 `+0x68 != 0` |
+| `ClientPlayer::getControllable()` | `host + 0xb7a250` | 解 `WeakPtr` `[rcx + 0x1d28]`（`*(Addr*)p - 8`）返回 `ClientControllableEntity*` / `ClientSoldierEntity*` |
 | `ClientSoldierEntity` | `ClassInfo 0x3e86240` | **`+0x698`** `ClientSoldierWeaponsComponent*`（由 `0x136362f` `getComponent` 编译器实证） |
-| `ClientSoldierWeaponsComponent` | vtable `0x2c72958`（`ClassInfo 0x3e88350`，ctor 设虚表于 `0x13ca02b`） | 客户端武器组件 |
-| `ClientSoldierWeapon` | vtable `0x2c72710`（`ClassInfo 0x3e88440`，ctor `0x13c9cd0`） | **`0x13c9d30`** 处 `rbx = ClientSoldierWeapon*`，`rsi = SoldierWeaponData*`（10 字节：`48 8d 05 d9 89 8a 01 48 89 03`），`+0x30` 为 `SoldierWeaponData*` |
+| `ClientSoldierWeaponsComponent` | vtable `0x2c72958`（`ClassInfo 0x3e88350`，ctor 设虚表于 `0x13ca02b`） | **`+0x8A8..+0x8B0`** `[begin, end]` 为 `ClientSoldierWeapon*` 指针数组（与服务端 `+0x7C0..+0x7C8` 镜像，由 `0x13cd550` 实证） |
+| `ClientSoldierWeapon` | vtable `0x2c72710`（`ClassInfo 0x3e88440`，ctor `0x13c9cd0`） | **`0x13c9d30`** 处 `rbx = ClientSoldierWeapon*`，`rsi = SoldierWeaponData*`（10 字节：`48 8d 05 d9 89 8a 01 48 89 03`）；`+0x30` `SoldierWeaponData*`；**`+0x4A48`** **`m_predictedFiring`**（`WeaponFiring*`）；**`+0x4A50`** **`m_correctedFiring`**（`WeaponFiring*`）；**`+0x4A38`** `ReplicatedFiring*`（其 `+0x1D8` 为 `GunSway*`，见 `0x1ae1be0`） |
 | `ClientWeaponFiring` | vtable `0x2dfc7d8`（ctor `0x1ad7770`，调用 `0x1ad7d10` 于 `0x1ad77b5`） | 内嵌 `WeaponFiring` 于 `+0x68` |
 
 ---
@@ -281,9 +282,8 @@
 
 ---
 
-## 5. 后续 Phase 2 / Phase 3 待补逆向项清单
+## 5. 后续 Phase 3 待补逆向项清单
 
-1. **`WeaponFiring` 运行态当前弹药数 `m_projectilesLoaded` 偏移**（Phase 2 改弹匣容量即时刷新当前弹夹，以及 Shadow Copy 切换 `WeaponFiring+0x130` / `+0x138` 与 `GunSway` 指针的安全析构/还原路径）。
-2. **`ServerVehicleHealthComponent`（或载具受击结算函数）RVA**（补齐步兵武器打载具、载具互打的伤害分流）。
-3. **`Server/ClientProjectile` Spawn Hook RVA**（Phase 3 按射手身份双端覆盖弹丸初速/重力/阻力，不克隆 `BulletEntityData`）。
-4. **`Server/ClientSoldierPhysicsComponent` 移速 / 冲刺倍率 / 跳跃初速计算点或 `SoldierPhysicsData` 绑定偏移**（Phase 3 角色级移速/跳高双端无锁分流）。
+1. **`ServerVehicleHealthComponent`（或载具受击结算函数）RVA**（补齐步兵武器打载具、载具互打的伤害分流）。
+2. **`Server/ClientProjectile` Spawn Hook RVA**（Phase 3 按射手身份双端覆盖弹丸初速/重力/阻力，不克隆 `BulletEntityData`）。
+3. **`Server/ClientSoldierPhysicsComponent` 移速 / 冲刺倍率 / 跳跃初速计算点或 `SoldierPhysicsData` 绑定偏移**（Phase 3 角色级移速/跳高双端无锁分流）。

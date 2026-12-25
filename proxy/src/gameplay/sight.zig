@@ -230,11 +230,10 @@ pub fn inventory(player: Addr, body: Addr, bot: i32) void {
                 }
                 const sw_data = mem.spotPtr(weapon + 0x30);
                 const firing = mem.spotPtr(mem.spotPtr(weapon + 0x288) + 0x2F0);
-                const wfd: Addr = if (firing != 0 and mem.spotPtr(firing) == priority.t5_host + 0x2dfbcc8)
-                    mem.spotPtr(firing + 0x130)
-                else
-                    0;
+                const valid_wf = firing != 0 and mem.spotPtr(firing) == priority.t5_host + 0x2dfbcc8;
+                const wfd: Addr = if (valid_wf) mem.spotPtr(firing + 0x130) else 0;
                 tuning.registerWeaponSlot(null, asset, sw_data, wfd, false);
+                if (valid_wf) tuning.syncWeaponInstance(firing, sw_data, bot < 0);
             }
         }
     }
@@ -266,13 +265,12 @@ pub fn inventory(player: Addr, body: Addr, bot: i32) void {
                 const sw_data = mem.spotPtr(weapon + 0x30);
                 if (sw_data == 0) continue;
                 const firing = mem.spotPtr(mem.spotPtr(weapon + 0x288) + 0x2F0);
-                const wfd: Addr = if (firing != 0 and mem.spotPtr(firing) == priority.t5_host + 0x2dfbcc8)
-                    mem.spotPtr(firing + 0x130)
-                else
-                    0;
+                const valid_wf = firing != 0 and mem.spotPtr(firing) == priority.t5_host + 0x2dfbcc8;
+                const wfd: Addr = if (valid_wf) mem.spotPtr(firing + 0x130) else 0;
                 const slot: u32 = @intCast(slot_usize);
                 const is_clone = slot >= max_slots;
                 tuning.registerWeaponSlot(null, 0, sw_data, wfd, is_clone);
+                if (valid_wf) tuning.syncWeaponInstance(firing, sw_data, bot < 0);
             }
         }
     }

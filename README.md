@@ -7,7 +7,7 @@
 1. **`zig-out/bin/dinput8.dll`** — 单个合并后的 Windows x86_64 代理 DLL：
    - **Linux / Proton 兼容层**（[`proxy/src/linux/`](proxy/src/linux)）：纯 Zig MS-XCA 2.2.4 XPRESS-Huffman 解压 + `cabinet.dll` IAT/延迟导入修补、Win10 `CpuSet` 缺失 API Stub + `kernelbase`/`kernel32` 导出表扩展、`WinVerifyTrust` 重定向（`bf1_no_drm.exe -> bf1.exe`）、证书 OU 修补、启动 `Sleep` 拉伸、MSK 弹窗过滤，以及子进程 `-dataPath` 注入。
    - **MSK `v0.5` / `v0.5.1` 玩法增强层**（[`proxy/src/gameplay/`](proxy/src/gameplay)）：玩家部署界面直选精英兵、人机精英兵配额与冷却、步兵兵种权重、阵营历史武器规则、武器/装备禁用清单、全局/定向伤害倍率、瞄准误差强化与烟雾遮挡视线、近战霰弹首枪延迟、反骑兵集火与跟枪滞后、F1–F8 换座 / F9 巨兽 / F10 换边 / 长按 E 让固定武器、载具分配与刷新保护，以及通过 `bf1bot_panel.shm` 暴露独立服实时控制通道。
-   - **武器数值双端热改与 TypeInfo 反射层**（[`proxy/src/gameplay/tuning.zig`](proxy/src/gameplay/tuning.zig)、[`tuning_reflect.zig`](proxy/src/gameplay/tuning_reflect.zig)）：通过 `bf1bot_tuning.cfg` 实时调节全局与单武器倍率（伤害、爆炸、射速、弹匣、换弹、过热、后坐力、散布、初速/重力/阻力），支持按 Frostbite `TypeInfo` 反射修改特殊武器字段（喷火器射程/残火/灼烧、坦克猎手免架枪、霰弹弹丸数、信号枪侦察半径、炸药布设上限等）、自动遍历 `WeaponModifierData[]` 与 `CloneWeapon` 槽位以完整支持波顿 LMR / 刘将军 / M1903 实验等双模式武器，并定时原子导出 `bf1bot_weapons_live.json` 供面板展示真实原版数值与共享资产提示；支持一键无损还原原版。
+   - **武器数值双端热改、Shadow Copy 真人/人机隔离与 TypeInfo 反射层**（[`proxy/src/gameplay/tuning.zig`](proxy/src/gameplay/tuning.zig)、[`tuning_shadow.zig`](proxy/src/gameplay/tuning_shadow.zig)、[`tuning_reflect.zig`](proxy/src/gameplay/tuning_reflect.zig)）：通过 `bf1bot_tuning.cfg` 实时调节全局与单武器倍率（伤害、爆炸、射速、弹匣、换弹、过热、后坐力、散布、初速/重力/阻力），支持对伤害/爆炸及 6 项武器操作通道（射速/弹匣/换弹/过热/后坐力/散布）进行 **100% 真人 vs 人机独立隔离**（`both` / `human_only` / `bot_only` / `split`）并即时刷新当前弹夹 `m_projectilesLoaded` 与射速/过热缓存；支持按 Frostbite `TypeInfo` 反射修改特殊武器字段（喷火器射程/残火/灼烧、坦克猎手免架枪、霰弹弹丸数、信号枪侦察半径、炸药布设上限等）、自动遍历 `WeaponModifierData[]` 与 `CloneWeapon` 槽位以完整支持波顿 LMR / 刘将军 / M1903 实验等双模式武器，并定时原子导出 `bf1bot_weapons_live.json` 供面板展示真实原版数值与共享资产提示；支持一键无损还原原版。
    - 底层指令解码与 RIP-relative 裸汇编跳板复用 [`proxy/minhook/`](proxy/minhook) 与 [`proxy/repair.S`](proxy/repair.S)，由 `build.zig` 直接编入。
 
 2. **`zig-out/bin/bf1-panel`** — 零运行时依赖的单文件原生 Linux 管理面板（[`panel/src/`](panel/src) + [`panel/ui/`](panel/ui)）：
@@ -89,7 +89,8 @@ proxy/
     linux/            Proton 兼容层 (xca / cpuset / datapath / compat / log / util)
     gameplay/         玩法增强与热改模块
                       (host / loadout / rules / priority / sight / cavalry /
-                       elites / vehicles / server / state / tuning / tuning_reflect)
+                       elites / vehicles / server / state /
+                       tuning / tuning_shadow / tuning_reflect)
 panel/
   data_assets.zig     @embedFile 装备/人机代号数据模块
   ui_assets.zig       @embedFile 前端构建产物模块 (panel/ui/dist/*)

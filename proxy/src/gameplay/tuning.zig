@@ -22,6 +22,7 @@ const priority = @import("priority.zig");
 const server = @import("server.zig");
 const sight = @import("sight.zig");
 const reflect = @import("tuning_reflect.zig");
+const shadow = @import("tuning_shadow.zig");
 const Addr = mem.Addr;
 
 pub const MAX_REG: usize = 512;
@@ -63,6 +64,7 @@ pub const WeaponRule = struct {
     apply_to: protocol.TuningApplyTo = .both,
     combat: protocol.CombatMults = std.mem.zeroes(protocol.CombatMults),
     ebx: protocol.EbxMults = std.mem.zeroes(protocol.EbxMults),
+    bot_ebx: protocol.ShadowEbxMults = .{},
 };
 
 pub const FieldRule = struct {
@@ -75,8 +77,10 @@ pub const FieldRule = struct {
 
 pub const TuningConfig = struct {
     enabled: bool = false,
+    global_weapon_apply_to: protocol.TuningApplyTo = .both,
     global_combat: protocol.CombatMults = .{},
     global_ebx: protocol.EbxMults = .{},
+    global_bot_ebx: protocol.ShadowEbxMults = .{},
     weapons: [protocol.TUNING_MAX_WEAPONS]WeaponRule = @splat(.{}),
     weapon_count: usize = 0,
     fields: [protocol.TUNING_MAX_FIELDS]FieldRule = @splat(.{}),
@@ -87,11 +91,11 @@ pub const TuningConfig = struct {
         var mask: u32 = 0;
         if (self.global_combat.hasDamage()) mask |= ActiveBit.DAMAGE;
         if (self.global_combat.hasExplosion()) mask |= ActiveBit.EXPLOSION;
-        if (self.global_ebx.anyActive()) mask |= ActiveBit.EBX;
+        if (self.global_ebx.anyActive() or self.global_bot_ebx.anyActive()) mask |= ActiveBit.EBX;
         for (self.weapons[0..self.weapon_count]) |*r| {
             if (r.combat.hasDamage()) mask |= ActiveBit.DAMAGE;
             if (r.combat.hasExplosion()) mask |= ActiveBit.EXPLOSION;
-            if (r.ebx.anyActive()) mask |= ActiveBit.EBX;
+            if (r.ebx.anyActive() or r.bot_ebx.anyActive()) mask |= ActiveBit.EBX;
         }
         if (self.field_count > 0) mask |= ActiveBit.FIELDS;
         return mask;
@@ -214,8 +218,10 @@ var tuning_initialized: bool = false;
 var tuning_cfg: TuningConfig = std.mem.zeroes(TuningConfig);
 var weapon_reg: [MAX_REG]WeaponReg = @splat(.{});
 var weapon_reg_count: usize = 0;
+var tuning_host: Addr = 0;
 var client_host_base: Addr = 0;
 var client_last_level: Addr = 0;
+var get_local_client_player: ?*const fn () callconv(.c) Addr = null;
 
 // Double-buffered lock-free rule map for hot hooks (RCU style, kept in .bss).
 var rule_maps: [2]RuleMap = .{ .{}, .{} };
@@ -305,6 +311,18 @@ fn setChannelValue(combat: *protocol.CombatMults, ebx: *protocol.EbxMults, idx: 
     }
 }
 
+fn setBotEbxChannelValue(bot_ebx: *protocol.ShadowEbxMults, idx: usize, val: f32) void {
+    switch (idx) {
+        0 => bot_ebx.rof = val,
+        1 => bot_ebx.mag = val,
+        2 => bot_ebx.reload = val,
+        3 => bot_ebx.overheat = val,
+        4 => bot_ebx.recoil = val,
+        5 => bot_ebx.spread = val,
+        else => {},
+    }
+}
+
 /// Pure-Zig parser for `bf1bot_tuning.cfg`. Missing/empty input yields disabled defaults.
 pub fn parseTuningConfig(raw_in: []const u8) TuningConfig {
     var out: TuningConfig = .{};
@@ -313,6 +331,7 @@ pub fn parseTuningConfig(raw_in: []const u8) TuningConfig {
         data = data[3..];
     }
 
+    var has_global_bot_key = false;
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |raw_line| {
         const line = std.mem.trim(u8, raw_line, " \t\r");
@@ -320,7 +339,7 @@ pub fn parseTuningConfig(raw_in: []const u8) TuningConfig {
 
         if (std.mem.startsWith(u8, line, "weapon|")) {
             if (out.weapon_count >= protocol.TUNING_MAX_WEAPONS) continue;
-            var cols: [24][]const u8 = undefined;
+            var cols: [32][]const u8 = undefined;
             var nc: usize = 0;
             var it = std.mem.splitScalar(u8, line, '|');
             while (it.next()) |col| {
@@ -332,12 +351,21 @@ pub fn parseTuningConfig(raw_in: []const u8) TuningConfig {
             var rule: WeaponRule = .{
                 .combat = .{},
                 .ebx = .{},
+                .bot_ebx = .{},
             };
             rule.target.set(cols[1]);
             rule.apply_to = protocol.TuningApplyTo.parse(cols[2]);
             for (protocol.TUNING_CHANNELS, 0..) |ch, idx| {
                 const v = parseFloatClamped(cols[3 + idx], ch.min, ch.max);
                 setChannelValue(&rule.combat, &rule.ebx, idx, v);
+            }
+            if (nc >= protocol.TUNING_WEAPON_COLS_V2) {
+                for (protocol.TUNING_BOT_EBX_CHANNELS, 0..) |ch, idx| {
+                    const v = parseFloatClamped(cols[protocol.TUNING_WEAPON_COLS + idx], ch.min, ch.max);
+                    setBotEbxChannelValue(&rule.bot_ebx, idx, v);
+                }
+            } else if (rule.apply_to == .both or rule.apply_to == .bot_only) {
+                rule.bot_ebx = rule.ebx.toShadow();
             }
             out.weapons[out.weapon_count] = rule;
             out.weapon_count += 1;
@@ -376,18 +404,36 @@ pub fn parseTuningConfig(raw_in: []const u8) TuningConfig {
             out.enabled = protocol.parseBoolFlag(v, false);
         } else if (std.ascii.startsWithIgnoreCase(k, "global.")) {
             const gk = k[7..];
-            for (protocol.TUNING_CHANNELS, 0..) |ch, idx| {
-                if (std.ascii.eqlIgnoreCase(gk, ch.global_key)) {
-                    setChannelValue(&out.global_combat, &out.global_ebx, idx, parseFloatClamped(v, ch.min, ch.max));
-                    break;
+            if (std.ascii.eqlIgnoreCase(gk, "weapon_apply_to")) {
+                out.global_weapon_apply_to = protocol.TuningApplyTo.parse(v);
+            } else {
+                var matched = false;
+                for (protocol.TUNING_CHANNELS, 0..) |ch, idx| {
+                    if (std.ascii.eqlIgnoreCase(gk, ch.global_key)) {
+                        setChannelValue(&out.global_combat, &out.global_ebx, idx, parseFloatClamped(v, ch.min, ch.max));
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    for (protocol.TUNING_BOT_EBX_CHANNELS, 0..) |ch, idx| {
+                        if (std.ascii.eqlIgnoreCase(gk, ch.global_key)) {
+                            setBotEbxChannelValue(&out.global_bot_ebx, idx, parseFloatClamped(v, ch.min, ch.max));
+                            has_global_bot_key = true;
+                            break;
+                        }
+                    }
                 }
             }
         }
     }
+    if (!has_global_bot_key and out.global_weapon_apply_to == .both) {
+        out.global_bot_ebx = out.global_ebx.toShadow();
+    }
     return out;
 }
 
-fn computeWeaponCombat(cfg: *const TuningConfig, reg: *const WeaponReg) protocol.CombatMults {
+fn findBestWeaponRule(cfg: *const TuningConfig, reg: *const WeaponReg) ?*const WeaponRule {
     var best: ?*const WeaponRule = null;
     var best_rank: u8 = 0;
     for (cfg.weapons[0..cfg.weapon_count]) |*r| {
@@ -397,20 +443,47 @@ fn computeWeaponCombat(cfg: *const TuningConfig, reg: *const WeaponReg) protocol
             best = r;
         }
     }
-    return if (best) |b| cfg.global_combat.mul(b.combat) else cfg.global_combat;
+    return best;
 }
 
-fn computeWeaponEbx(cfg: *const TuningConfig, reg: *const WeaponReg) protocol.EbxMults {
-    var best: ?*const WeaponRule = null;
-    var best_rank: u8 = 0;
-    for (cfg.weapons[0..cfg.weapon_count]) |*r| {
-        const rank = weaponMatchRank(reg.leaf.slice(), reg.family.slice(), r.target.slice());
-        if (rank > best_rank) {
-            best_rank = rank;
-            best = r;
-        }
+fn computeWeaponCombat(cfg: *const TuningConfig, reg: *const WeaponReg) protocol.CombatMults {
+    return if (findBestWeaponRule(cfg, reg)) |b| cfg.global_combat.mul(b.combat) else cfg.global_combat;
+}
+
+pub fn computeWeaponShadowSides(cfg: *const TuningConfig, reg: *const WeaponReg) protocol.ResolvedShadowSides {
+    if (findBestWeaponRule(cfg, reg)) |b| {
+        return protocol.resolveEffectiveShadowSides(
+            cfg.global_weapon_apply_to,
+            cfg.global_ebx.toShadow(),
+            cfg.global_bot_ebx,
+            b.apply_to,
+            b.ebx.toShadow(),
+            b.bot_ebx,
+        );
     }
-    return if (best) |b| cfg.global_ebx.mul(b.ebx) else cfg.global_ebx;
+    return protocol.resolveEffectiveShadowSides(
+        cfg.global_weapon_apply_to,
+        cfg.global_ebx.toShadow(),
+        cfg.global_bot_ebx,
+        null,
+        .{},
+        .{},
+    );
+}
+
+fn computeWeaponSharedBallistics(cfg: *const TuningConfig, reg: *const WeaponReg) struct { speed: f32, grav: f32, drag: f32 } {
+    if (findBestWeaponRule(cfg, reg)) |b| {
+        return .{
+            .speed = cfg.global_ebx.speed * b.ebx.speed,
+            .grav = cfg.global_ebx.grav * b.ebx.grav,
+            .drag = cfg.global_ebx.drag * b.ebx.drag,
+        };
+    }
+    return .{
+        .speed = cfg.global_ebx.speed,
+        .grav = cfg.global_ebx.grav,
+        .drag = cfg.global_ebx.drag,
+    };
 }
 
 // ---- RCU RuleMap & EBX Patch Engine ----
@@ -489,18 +562,20 @@ const SPREAD_PATHS = [_][]const u8{
     "Prone.Zoom.BaseValue.IncreasePerShot",
 };
 
-fn applyFfdEbx(ffd: Addr, ebx: protocol.EbxMults) u32 {
+fn applyFfdEbxMode(comptime direct: bool, ffd: Addr, ebx: protocol.EbxMults) u32 {
     if (ffd == 0) return 0;
+    const patchPathFn = if (direct) reflect.patchPathDirect else reflect.patchPath;
+    const patchFloatFn = if (direct) reflect.patchFloatAddrDirect else reflect.patchFloatAddr;
     var applied: u32 = 0;
     if (!protocol.nearOne(ebx.rof)) {
-        if (reflect.patchPath(ffd, "FireLogic.RateOfFire", true, ebx.rof)) applied += 1;
-        if (reflect.patchPath(ffd, "FireLogic.RateOfFireForBurst", true, ebx.rof)) applied += 1;
-        if (reflect.patchPath(ffd, "FireLogic.BurstsPerMinute", true, ebx.rof)) applied += 1;
-        if (ebx.rof > 0.0 and reflect.patchPath(ffd, "FireLogic.BoltAction.BoltActionTime", true, 1.0 / @as(f64, ebx.rof))) applied += 1;
+        if (patchPathFn(ffd, "FireLogic.RateOfFire", true, ebx.rof)) applied += 1;
+        if (patchPathFn(ffd, "FireLogic.RateOfFireForBurst", true, ebx.rof)) applied += 1;
+        if (patchPathFn(ffd, "FireLogic.BurstsPerMinute", true, ebx.rof)) applied += 1;
+        if (ebx.rof > 0.0 and patchPathFn(ffd, "FireLogic.BoltAction.BoltActionTime", true, 1.0 / @as(f64, ebx.rof))) applied += 1;
     }
     if (!protocol.nearOne(ebx.mag)) {
-        if (reflect.patchPath(ffd, "Ammo.MagazineCapacity", true, ebx.mag)) applied += 1;
-        if (reflect.patchPath(ffd, "Ammo.NumberOfMagazines", true, ebx.mag)) applied += 1;
+        if (patchPathFn(ffd, "Ammo.MagazineCapacity", true, ebx.mag)) applied += 1;
+        if (patchPathFn(ffd, "Ammo.NumberOfMagazines", true, ebx.mag)) applied += 1;
     }
     if (!protocol.nearOne(ebx.reload)) {
         // BF1 stores reload durations in FireLogic.ReloadInfoArray (ffd+0x1C0+0x90 = ffd+0x250), stride 0x30.
@@ -508,59 +583,122 @@ fn applyFfdEbx(ffd: Addr, ebx: protocol.EbxMults) u32 {
         if (mem.spotPrefixedCount(rarr, 1, 16)) |rcnt| {
             for (0..rcnt) |i| {
                 const elem = rarr + i * 0x30;
-                applied += reflect.patchFloatAddr(elem + 0x18, ebx.reload); // ReloadTime
-                applied += reflect.patchFloatAddr(elem + 0x1C, ebx.reload); // ReloadTimeBulletsLeft
-                applied += reflect.patchFloatAddr(elem + 0x20, ebx.reload); // PostReloadDelay
+                applied += patchFloatFn(elem + 0x18, ebx.reload); // ReloadTime
+                applied += patchFloatFn(elem + 0x1C, ebx.reload); // ReloadTimeBulletsLeft
+                applied += patchFloatFn(elem + 0x20, ebx.reload); // PostReloadDelay
             }
         }
     }
     if (!protocol.nearOne(ebx.overheat)) {
-        if (reflect.patchPath(ffd, "OverHeat.HeatPerBullet", true, ebx.overheat)) applied += 1;
-        if (reflect.patchPath(ffd, "OverHeat.OverHeatPenaltyTime", true, ebx.overheat)) applied += 1;
+        if (patchPathFn(ffd, "OverHeat.HeatPerBullet", true, ebx.overheat)) applied += 1;
+        if (patchPathFn(ffd, "OverHeat.OverHeatPenaltyTime", true, ebx.overheat)) applied += 1;
     }
     if (!protocol.nearOne(ebx.speed)) {
         // ShotConfigData.InitialSpeed is Vec3 at ffd+0x80+0x20 = ffd+0xA0 (x, y, z).
-        applied += reflect.patchFloatAddr(ffd + 0xA0, ebx.speed);
-        applied += reflect.patchFloatAddr(ffd + 0xA4, ebx.speed);
-        applied += reflect.patchFloatAddr(ffd + 0xA8, ebx.speed);
+        applied += patchFloatFn(ffd + 0xA0, ebx.speed);
+        applied += patchFloatFn(ffd + 0xA4, ebx.speed);
+        applied += patchFloatFn(ffd + 0xA8, ebx.speed);
     }
     return applied;
 }
 
-fn applySwayEbx(sway: Addr, ebx: protocol.EbxMults) u32 {
+fn applySwayEbxMode(comptime direct: bool, sway: Addr, ebx: protocol.EbxMults) u32 {
     if (sway == 0) return 0;
+    const patchPathFn = if (direct) reflect.patchPathDirect else reflect.patchPath;
+    const patchFloatFn = if (direct) reflect.patchFloatAddrDirect else reflect.patchFloatAddr;
     var applied: u32 = 0;
     if (!protocol.nearOne(ebx.recoil)) {
         for (RECOIL_PATHS) |p| {
-            if (reflect.patchPath(sway, p, true, ebx.recoil)) applied += 1;
+            if (patchPathFn(sway, p, true, ebx.recoil)) applied += 1;
         }
         // Also scale GunSwayData.Recoil array (+0x18, GunSwayRecoilData stride 0x18) when present.
         const rec_arr = mem.spotPtr(sway + 0x18);
         if (mem.spotPrefixedCount(rec_arr, 1, 32)) |rcnt| {
             for (0..rcnt) |i| {
                 const e = rec_arr + i * 0x18;
-                applied += reflect.patchFloatAddr(e + 0x00, ebx.recoil);
-                applied += reflect.patchFloatAddr(e + 0x04, ebx.recoil);
-                applied += reflect.patchFloatAddr(e + 0x08, ebx.recoil);
-                applied += reflect.patchFloatAddr(e + 0x0C, ebx.recoil);
-                applied += reflect.patchFloatAddr(e + 0x10, ebx.recoil);
+                applied += patchFloatFn(e + 0x00, ebx.recoil);
+                applied += patchFloatFn(e + 0x04, ebx.recoil);
+                applied += patchFloatFn(e + 0x08, ebx.recoil);
+                applied += patchFloatFn(e + 0x0C, ebx.recoil);
+                applied += patchFloatFn(e + 0x10, ebx.recoil);
             }
         }
     }
     if (!protocol.nearOne(ebx.spread)) {
         for (SPREAD_PATHS) |p| {
-            if (reflect.patchPath(sway, p, true, ebx.spread)) applied += 1;
+            if (patchPathFn(sway, p, true, ebx.spread)) applied += 1;
         }
         // Also scale GunSwayData.Dispersion array (+0x10, GunSwayDispersionData stride 0x18) when present.
         const disp_arr = mem.spotPtr(sway + 0x10);
         if (mem.spotPrefixedCount(disp_arr, 1, 64)) |dcnt| {
             for (0..dcnt) |i| {
                 const e = disp_arr + i * 0x18;
-                applied += reflect.patchFloatAddr(e + 0x00, ebx.spread);
-                applied += reflect.patchFloatAddr(e + 0x04, ebx.spread);
-                applied += reflect.patchFloatAddr(e + 0x08, ebx.spread);
+                applied += patchFloatFn(e + 0x00, ebx.spread);
+                applied += patchFloatFn(e + 0x04, ebx.spread);
+                applied += patchFloatFn(e + 0x08, ebx.spread);
             }
         }
+    }
+    return applied;
+}
+
+fn isShadowRoot(root: protocol.TuningRoot) bool {
+    return root == .weapon_firing_data or root == .firing_function_data or root == .gun_sway_data;
+}
+
+fn hasMatchingShadowFields(cfg: *const TuningConfig, reg: *const WeaponReg) bool {
+    for (cfg.fields[0..cfg.field_count]) |*fr| {
+        if (!isShadowRoot(fr.root_obj)) continue;
+        if (weaponMatchRank(reg.leaf.slice(), reg.family.slice(), fr.target.slice()) != 0) return true;
+    }
+    return false;
+}
+
+fn applyShadowFieldsDirect(bundle: *const shadow.ShadowBundle, reg: *const WeaponReg, cfg: *const TuningConfig) u32 {
+    var applied: u32 = 0;
+    for ([3]u8{ 1, 2, 3 }) |rank| {
+        for (cfg.fields[0..cfg.field_count]) |*fr| {
+            if (!isShadowRoot(fr.root_obj)) continue;
+            if (weaponMatchRank(reg.leaf.slice(), reg.family.slice(), fr.target.slice()) != rank) continue;
+            const root_addr: Addr = switch (fr.root_obj) {
+                .weapon_firing_data => bundle.wfdAddr(),
+                .firing_function_data => bundle.ffdAddr(),
+                .gun_sway_data => if (bundle.hasSway()) bundle.swayAddr() else 0,
+                else => 0,
+            };
+            if (root_addr != 0 and reflect.patchPathDirect(root_addr, fr.path.slice(), fr.op == .mul, fr.value)) {
+                applied += 1;
+            }
+        }
+    }
+    return applied;
+}
+
+fn applyShadowSide(
+    orig_wfd: Addr,
+    orig_ffd: Addr,
+    orig_sway: Addr,
+    side_mults: protocol.ShadowEbxMults,
+    shared_speed: f32,
+    apply_fields: bool,
+    reg: *const WeaponReg,
+    cfg: *const TuningConfig,
+    is_human: bool,
+) u32 {
+    const need_bundle = side_mults.anyActive() or apply_fields or !protocol.nearOne(shared_speed);
+    if (!need_bundle) {
+        shadow.deactivateShadowSide(orig_wfd, is_human);
+        return 0;
+    }
+    const bundle = shadow.populateShadowFromVanilla(orig_wfd, orig_ffd, orig_sway, is_human) orelse return 0;
+    var applied: u32 = 0;
+    const ebx = side_mults.withSharedBallistics(shared_speed, 1.0, 1.0);
+    applied += applyFfdEbxMode(true, bundle.ffdAddr(), ebx);
+    if (bundle.hasSway()) {
+        applied += applySwayEbxMode(true, bundle.swayAddr(), ebx);
+    }
+    if (apply_fields) {
+        applied += applyShadowFieldsDirect(bundle, reg, cfg);
     }
     return applied;
 }
@@ -605,32 +743,78 @@ fn applyModifierEbx(mod_ptr: Addr, ebx: protocol.EbxMults) u32 {
 fn applyWeaponEbxLocked(cfg: *const TuningConfig, reg: *const WeaponReg) u32 {
     if (!cfg.enabled) return 0;
     var applied: u32 = 0;
-    const ebx = computeWeaponEbx(cfg, reg);
 
-    if (ebx.anyActive()) {
-        applied += applyFfdEbx(reg.ffd, ebx);
-        if (reg.alt_ffd != 0 and reg.alt_ffd != reg.ffd) {
-            applied += applyFfdEbx(reg.alt_ffd, ebx);
+    const best_rule = findBestWeaponRule(cfg, reg);
+    const sides = computeWeaponShadowSides(cfg, reg);
+    const ball = computeWeaponSharedBallistics(cfg, reg);
+    const field_scope: protocol.TuningApplyTo = if (best_rule) |b| b.apply_to else cfg.global_weapon_apply_to;
+    const has_shadow_fields = hasMatchingShadowFields(cfg, reg);
+    const scoped_shadow_fields = has_shadow_fields and (field_scope == .human_only or field_scope == .bot_only);
+    const use_shadow = reg.wfd != 0 and reg.ffd != 0 and (sides.isSplit() or scoped_shadow_fields);
+
+    if (use_shadow) {
+        const apply_fields_h = has_shadow_fields and field_scope != .bot_only;
+        const apply_fields_b = has_shadow_fields and field_scope != .human_only;
+        applied += applyShadowSide(reg.wfd, reg.ffd, reg.sway, sides.human, ball.speed, apply_fields_h, reg, cfg, true);
+        applied += applyShadowSide(reg.wfd, reg.ffd, reg.sway, sides.bot, ball.speed, apply_fields_b, reg, cfg, false);
+
+        if (reg.alt_wfd != 0 and reg.alt_ffd != 0 and reg.alt_wfd != reg.wfd) {
+            applied += applyShadowSide(reg.alt_wfd, reg.alt_ffd, reg.alt_sway, sides.human, ball.speed, false, reg, cfg, true);
+            applied += applyShadowSide(reg.alt_wfd, reg.alt_ffd, reg.alt_sway, sides.bot, ball.speed, false, reg, cfg, false);
         }
-        applied += applySwayEbx(reg.sway, ebx);
-        if (reg.alt_sway != 0 and reg.alt_sway != reg.sway) {
-            applied += applySwayEbx(reg.alt_sway, ebx);
+
+        // Apply shared ballistics (speed/grav/drag) to shared projectile/FFD containers.
+        const ball_ebx: protocol.EbxMults = .{ .speed = ball.speed, .grav = ball.grav, .drag = ball.drag };
+        if (ball_ebx.anyActive()) {
+            applied += applyFfdEbxMode(false, reg.ffd, ball_ebx);
+            if (reg.alt_ffd != 0 and reg.alt_ffd != reg.ffd) {
+                applied += applyFfdEbxMode(false, reg.alt_ffd, ball_ebx);
+            }
+            applied += applyProjEbx(reg.proj, ball_ebx);
+            if (reg.alt_proj != 0 and reg.alt_proj != reg.proj) {
+                applied += applyProjEbx(reg.alt_proj, ball_ebx);
+            }
+            if (reg.secondary_proj != 0 and reg.secondary_proj != reg.proj and reg.secondary_proj != reg.alt_proj) {
+                applied += applyProjEbx(reg.secondary_proj, ball_ebx);
+            }
         }
-        applied += applyProjEbx(reg.proj, ebx);
-        if (reg.alt_proj != 0 and reg.alt_proj != reg.proj) {
-            applied += applyProjEbx(reg.alt_proj, ebx);
+    } else {
+        if (reg.wfd != 0) {
+            shadow.deactivateShadowSide(reg.wfd, true);
+            shadow.deactivateShadowSide(reg.wfd, false);
         }
-        if (reg.secondary_proj != 0 and reg.secondary_proj != reg.proj and reg.secondary_proj != reg.alt_proj) {
-            applied += applyProjEbx(reg.secondary_proj, ebx);
+        if (reg.alt_wfd != 0 and reg.alt_wfd != reg.wfd) {
+            shadow.deactivateShadowSide(reg.alt_wfd, true);
+            shadow.deactivateShadowSide(reg.alt_wfd, false);
         }
-        for (reg.alt_mods[0..reg.alt_mod_count]) |mod_ptr| {
-            applied += applyModifierEbx(mod_ptr, ebx);
+        const ebx = sides.human.withSharedBallistics(ball.speed, ball.grav, ball.drag);
+        if (ebx.anyActive()) {
+            applied += applyFfdEbxMode(false, reg.ffd, ebx);
+            if (reg.alt_ffd != 0 and reg.alt_ffd != reg.ffd) {
+                applied += applyFfdEbxMode(false, reg.alt_ffd, ebx);
+            }
+            applied += applySwayEbxMode(false, reg.sway, ebx);
+            if (reg.alt_sway != 0 and reg.alt_sway != reg.sway) {
+                applied += applySwayEbxMode(false, reg.alt_sway, ebx);
+            }
+            applied += applyProjEbx(reg.proj, ebx);
+            if (reg.alt_proj != 0 and reg.alt_proj != reg.proj) {
+                applied += applyProjEbx(reg.alt_proj, ebx);
+            }
+            if (reg.secondary_proj != 0 and reg.secondary_proj != reg.proj and reg.secondary_proj != reg.alt_proj) {
+                applied += applyProjEbx(reg.secondary_proj, ebx);
+            }
+            for (reg.alt_mods[0..reg.alt_mod_count]) |mod_ptr| {
+                applied += applyModifierEbx(mod_ptr, ebx);
+            }
         }
     }
 
     // Arbitrary Frostbite TypeInfo field rules: wildcard first, then family, then exact variant.
+    // When `use_shadow` is active, WFD/FFD/GunSway rules were already applied per-side onto ShadowBundles.
     for ([3]u8{ 1, 2, 3 }) |rank| {
         for (cfg.fields[0..cfg.field_count]) |*fr| {
+            if (use_shadow and isShadowRoot(fr.root_obj)) continue;
             if (weaponMatchRank(reg.leaf.slice(), reg.family.slice(), fr.target.slice()) != rank) continue;
             if (fr.root_obj == .weapon_modifier) {
                 for (reg.alt_mods[0..reg.alt_mod_count]) |mod_ptr| {
@@ -653,7 +837,8 @@ fn publishShm() void {
     const panel = server.t5_panel orelse return;
     const flags: u32 = (if (tuning_cfg.enabled) protocol.TuningFlag.ENABLED else 0) |
         (if (tuning_cfg.weapon_count > 0) protocol.TuningFlag.HAS_WEAPONS else 0) |
-        (if (tuning_cfg.field_count > 0) protocol.TuningFlag.HAS_FIELDS else 0);
+        (if (tuning_cfg.field_count > 0) protocol.TuningFlag.HAS_FIELDS else 0) |
+        (if (shadow.activeShadowCount() > 0) protocol.TuningFlag.HAS_SHADOWS else 0);
     panel.publishTuning(
         @atomicLoad(i32, &tuning_ver_local, .monotonic),
         flags,
@@ -664,23 +849,38 @@ fn publishShm() void {
 }
 
 fn reapplyAllLocked() void {
-    const restored = reflect.snapshots.restoreAllLive();
-    var applied: u32 = 0;
+    const ver = @atomicRmw(i32, &tuning_ver_local, .Add, 1, .acq_rel) + 1;
     const mask = tuning_cfg.activeMask();
     @atomicStore(u32, &active_mask, mask, .release);
 
-    if (tuning_cfg.enabled and (mask & (ActiveBit.EBX | ActiveBit.FIELDS)) != 0) {
-        for (weapon_reg[0..weapon_reg_count]) |*reg| {
-            applied += applyWeaponEbxLocked(&tuning_cfg, reg);
+    const restored = reflect.snapshots.restoreAllLive();
+    var applied: u32 = 0;
+    var rebound: u32 = 0;
+
+    if (!tuning_cfg.enabled) {
+        if (tuning_host != 0) {
+            rebound = shadow.restoreAllBindings(tuning_host, ver);
+        }
+        shadow.deactivateAllShadows();
+    } else {
+        if ((mask & (ActiveBit.EBX | ActiveBit.FIELDS)) != 0) {
+            for (weapon_reg[0..weapon_reg_count]) |*reg| {
+                applied += applyWeaponEbxLocked(&tuning_cfg, reg);
+            }
+        } else {
+            shadow.deactivateAllShadows();
+        }
+        if (tuning_host != 0) {
+            rebound = shadow.resyncAllBindings(tuning_host, ver);
         }
     }
+
     tuning_applied_count = applied;
     rebuildRuleMapLocked();
-    const ver = @atomicRmw(i32, &tuning_ver_local, .Add, 1, .acq_rel) + 1;
     if (state.alpha_server) publishShm();
     const side: []const u8 = if (state.alpha_client) "client" else if (state.alpha_server) "server" else "solo";
     log.plog(
-        "test5 tuning side={s} ver={d} enabled={d} mask=0x{x} weapons={d} rules={d} fields={d} restored={d} applied={d} snapshots={d}",
+        "test5 tuning side={s} ver={d} enabled={d} mask=0x{x} weapons={d} rules={d} fields={d} restored={d} applied={d} snapshots={d} shadows={d} bindings={d}",
         .{
             side,
             ver,
@@ -692,6 +892,8 @@ fn reapplyAllLocked() void {
             restored,
             applied,
             reflect.snapshots.count,
+            shadow.activeShadowCount(),
+            rebound,
         },
     );
 }
@@ -733,7 +935,11 @@ fn readTuningFile(path: [*:0]const w.WCHAR) TuningReadResult {
 
 pub fn init(host: Addr) void {
     if (tuning_initialized) return;
+    tuning_host = host;
     reflect.init(host);
+    if (mem.spotBytes(host + 0x6e3d60, "\x40\x57\x48\x83\xec\x30\x48\xc7")) {
+        get_local_client_player = @ptrFromInt(host + 0x6e3d60);
+    }
     tuning_cfg = .{};
     rule_maps[0] = .{ .fallback = .{} };
     rule_maps[1] = .{ .fallback = .{} };
@@ -1145,6 +1351,7 @@ fn syncClientWorldLocked() ?Addr {
     const level = currentClientLevel();
     if (level == @atomicLoad(Addr, &client_last_level, .acquire)) return null;
     @atomicStore(Addr, &client_last_level, level, .release);
+    shadow.resetWorld();
     reflect.snapshots.resetWorld();
     weapon_reg_count = 0;
     tuning_applied_count = 0;
@@ -1224,6 +1431,7 @@ pub fn poll(now: u64, force: bool) void {
 pub fn worldReset() void {
     if (!tuning_initialized) return;
     w.AcquireSRWLockExclusive(&tuning_lock);
+    shadow.resetWorld();
     reflect.snapshots.resetWorld();
     weapon_reg_count = 0;
     tuning_applied_count = 0;
@@ -1317,7 +1525,8 @@ pub fn registerWeapon(path_opt: ?[]const u8, unlock_asset: Addr, sw_data: Addr, 
     registerWeaponSlot(path_opt, unlock_asset, sw_data, wfd_in, false);
 }
 
-pub fn registerWeaponSlot(path_opt: ?[]const u8, unlock_asset: Addr, sw_data: Addr, wfd_in: Addr, is_clone_slot: bool) void {
+pub fn registerWeaponSlot(path_opt: ?[]const u8, unlock_asset: Addr, sw_data: Addr, wfd_raw: Addr, is_clone_slot: bool) void {
+    const wfd_in: Addr = if (shadow.isKnownShadowWfd(wfd_raw)) 0 else wfd_raw;
     if (!tuning_initialized or (wfd_in == 0 and sw_data == 0 and unlock_asset == 0)) return;
 
     // Fast path: check deduplication BEFORE issuing ReadProcessMemory calls for sub-objects or weapon names.
@@ -1415,6 +1624,108 @@ pub fn registerWeaponSlot(path_opt: ?[]const u8, unlock_asset: Addr, sw_data: Ad
     }
     if (client_reset_lvl) |lvl| {
         log.plog("test5 tuning client world_reset level=0x{x}", .{lvl});
+    }
+}
+
+/// Binds a live `WeaponFiring*` (`vtable 0x2dfbcc8`) on either Server or Client to the proper
+/// Human/Bot Shadow Copy (or vanilla stock) and refreshes cached ROF/overheat/ammo state.
+pub fn syncWeaponInstance(wf: Addr, sw_data: Addr, is_human: bool) void {
+    if (!tuning_initialized or tuning_host == 0 or wf == 0) return;
+
+    const ver = @atomicLoad(i32, &tuning_ver_local, .acquire);
+    var orig_wfd: Addr = 0;
+    var orig_ffd: Addr = 0;
+    var orig_sway: Addr = 0;
+    {
+        w.AcquireSRWLockShared(&tuning_lock);
+        defer w.ReleaseSRWLockShared(&tuning_lock);
+        for (weapon_reg[0..weapon_reg_count]) |*e| {
+            if (sw_data != 0 and e.sw_data == sw_data) {
+                orig_wfd = e.wfd;
+                orig_ffd = e.ffd;
+                orig_sway = e.sway;
+                break;
+            }
+        }
+        if (orig_wfd != 0 and orig_ffd != 0 and
+            shadow.isBindingUpToDate(wf, orig_wfd, orig_ffd, orig_sway, is_human, ver))
+        {
+            return;
+        }
+    }
+    if (orig_wfd == 0 and sw_data != 0) {
+        orig_wfd = mem.spotPtr(sw_data + 0x90);
+        if (orig_wfd != 0) {
+            orig_ffd = mem.spotPtr(orig_wfd + 0x10);
+            orig_sway = mem.spotPtr(orig_wfd + 0x38);
+        }
+    }
+    if (orig_wfd == 0 or orig_ffd == 0) return;
+
+    const now = w.GetTickCount64();
+    w.AcquireSRWLockExclusive(&tuning_lock);
+    defer w.ReleaseSRWLockExclusive(&tuning_lock);
+    shadow.syncWeaponFiring(tuning_host, wf, sw_data, orig_wfd, orig_ffd, orig_sway, is_human, ver, now);
+}
+
+/// Rebinds a standalone `GunSway*` (e.g. `ClientSoldierWeapon+0x4A38 -> +0x1D8`) for `is_human`.
+fn syncStandaloneGunSway(gun_sway: Addr, sw_data: Addr, is_human: bool) void {
+    if (!tuning_initialized or tuning_host == 0 or gun_sway == 0 or sw_data == 0) return;
+    w.AcquireSRWLockShared(&tuning_lock);
+    defer w.ReleaseSRWLockShared(&tuning_lock);
+    for (weapon_reg[0..weapon_reg_count]) |*e| {
+        if (e.sw_data == sw_data and e.wfd != 0 and e.sway != 0) {
+            const target = shadow.resolveTarget(e.wfd, e.ffd, e.sway, is_human);
+            shadow.bindGunSway(tuning_host, gun_sway, e.sway, target.sway);
+            return;
+        }
+    }
+}
+
+/// Scans the local client player's `ClientSoldierWeaponsComponent+0x8A8..0x8B0` and binds every
+/// `ClientSoldierWeapon`'s `m_predictedFiring (+0x4A48)`, `m_correctedFiring (+0x4A50)`, and
+/// `ReplicatedFiring->GunSway (+0x4A38 -> +0x1D8)` to the Human Shadow Copy (Solo & `ALPHA_CLIENT`).
+pub fn syncLocalClientWeapons() void {
+    if (!tuning_initialized or tuning_host == 0) return;
+    const get_local = get_local_client_player orelse return;
+    const ctx = mem.spotPtr(tuning_host + 0x37f4758);
+    if (ctx == 0 or mem.spotPtr(ctx + 0x30) == 0 or mem.spotPtr(ctx + 0x68) == 0) return;
+
+    const local_player = get_local();
+    if (local_player < 0x10000) return;
+    // ClientPlayer::getControllable (0xb7a250): WeakPtr at +0x1D28 -> *p - 8
+    const weak_holder = mem.spotPtr(local_player + 0x1D28);
+    if (weak_holder < 0x10000) return;
+    const inner = mem.spotPtr(weak_holder);
+    if (inner < 0x10008) return;
+    const soldier = inner - 8;
+
+    const comp = mem.spotPtr(soldier + 0x698);
+    if (comp == 0 or mem.spotPtr(comp) != tuning_host + 0x2c72958) return;
+    var bounds: [2]Addr = .{ 0, 0 };
+    if (!mem.spotRead(comp + 0x8A8, std.mem.asBytes(&bounds)) or
+        bounds[0] == 0 or bounds[1] <= bounds[0] or
+        ((bounds[1] - bounds[0]) % 8) != 0 or bounds[1] - bounds[0] > 64 * 8) return;
+
+    const wcount: usize = (bounds[1] - bounds[0]) / 8;
+    for (0..wcount) |i| {
+        const csw = mem.spotPtr(bounds[0] + i * 8);
+        if (csw == 0 or mem.spotPtr(csw) != tuning_host + 0x2c72710) continue;
+        const sw_data = mem.spotPtr(csw + 0x30);
+        if (sw_data == 0) continue;
+        registerWeapon(null, 0, sw_data, 0);
+
+        const wf_pred = mem.spotPtr(csw + 0x4A48);
+        if (wf_pred != 0) syncWeaponInstance(wf_pred, sw_data, true);
+
+        const wf_corr = mem.spotPtr(csw + 0x4A50);
+        if (wf_corr != 0 and wf_corr != wf_pred) syncWeaponInstance(wf_corr, sw_data, true);
+
+        const rep_firing = mem.spotPtr(csw + 0x4A38);
+        if (rep_firing != 0) {
+            const rep_sway = mem.spotPtr(rep_firing + 0x1D8);
+            if (rep_sway != 0) syncStandaloneGunSway(rep_sway, sw_data, true);
+        }
     }
 }
 
@@ -1606,6 +1917,7 @@ fn clientSyncThread(_: ?*anyopaque) callconv(.winapi) w.DWORD {
             }
         }
         poll(w.GetTickCount64(), force);
+        syncLocalClientWeapons();
         w.Sleep(250);
     }
 }
@@ -1682,6 +1994,42 @@ test "parseTuningConfig parses global, weapon, and field rules cleanly with clam
     try std.testing.expect((mask & ActiveBit.EXPLOSION) != 0);
     try std.testing.expect((mask & ActiveBit.EBX) != 0);
     try std.testing.expect((mask & ActiveBit.FIELDS) != 0);
+
+    // Phase 2 v2 26-column split & global.weapon_apply_to parsing
+    const v2_sample =
+        "version=2\n" ++
+        "enabled=1\n" ++
+        "global.weapon_apply_to=human_only\n" ++
+        "global.rof_mult=1.25\n" ++
+        "global.mag_mult_bot=0.5\n" ++
+        "weapon|U_MP18_Factory|split|1|1|1|1|1|1|1|1|2|3|0.5|0.4|0.2|0.3|1|1|1|0.6|0.8|1.5|1.2|1.8|1.4\n" ++
+        "weapon|U_LewisGun_LowWeight|bot_only|1|1|1|1|1|1|1|1|0.7|0.5|1.3|1|1|1|1|1|1\n";
+    const cfg2 = parseTuningConfig(v2_sample);
+    try std.testing.expectEqual(protocol.TuningApplyTo.human_only, cfg2.global_weapon_apply_to);
+    try std.testing.expectEqual(@as(usize, 2), cfg2.weapon_count);
+
+    var reg_mp18: WeaponReg = .{};
+    reg_mp18.leaf.set("U_MP18_Factory");
+    reg_mp18.family.set("MP18");
+    const sides_mp18 = computeWeaponShadowSides(&cfg2, &reg_mp18);
+    try std.testing.expect(sides_mp18.isSplit());
+    try std.testing.expectApproxEqAbs(@as(f32, 2.5), sides_mp18.human.rof, 0.0001); // 1.25 * 2
+    try std.testing.expectApproxEqAbs(@as(f32, 3.0), sides_mp18.human.mag, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.2), sides_mp18.human.recoil, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.6), sides_mp18.bot.rof, 0.0001); // global human_only -> bot gets 1.0 * 0.6
+    try std.testing.expectApproxEqAbs(@as(f32, 0.8), sides_mp18.bot.mag, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.8), sides_mp18.bot.recoil, 0.0001);
+
+    // Legacy 20-col bot_only rule copies primary 6 channels to bot_ebx automatically
+    var reg_lewis: WeaponReg = .{};
+    reg_lewis.leaf.set("U_LewisGun_LowWeight");
+    reg_lewis.family.set("LewisGun");
+    const sides_lewis = computeWeaponShadowSides(&cfg2, &reg_lewis);
+    try std.testing.expect(sides_lewis.isSplit());
+    try std.testing.expectApproxEqAbs(@as(f32, 1.25), sides_lewis.human.rof, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), sides_lewis.human.mag, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.7), sides_lewis.bot.rof, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), sides_lewis.bot.mag, 0.0001);
 }
 
 test "formatLiveWeaponsJson emits valid JSON with shared asset counts and modifier metadata" {

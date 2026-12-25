@@ -148,6 +148,7 @@ pub const TuningFlag = struct {
     pub const ENABLED: u32 = 1 << 0;
     pub const HAS_WEAPONS: u32 = 1 << 1;
     pub const HAS_FIELDS: u32 = 1 << 2;
+    pub const HAS_SHADOWS: u32 = 1 << 3;
 };
 
 pub const TuningRoot = enum(u8) {
@@ -302,7 +303,105 @@ pub const EbxMults = struct {
             !nearOne(self.overheat) or !nearOne(self.recoil) or !nearOne(self.spread) or
             !nearOne(self.speed) or !nearOne(self.grav) or !nearOne(self.drag);
     }
+
+    pub inline fn toShadow(self: EbxMults) ShadowEbxMults {
+        return .{
+            .rof = self.rof,
+            .mag = self.mag,
+            .reload = self.reload,
+            .overheat = self.overheat,
+            .recoil = self.recoil,
+            .spread = self.spread,
+        };
+    }
 };
+
+/// Phase 2 Shadow-Copy isolated weapon handling channels (100% Human vs Bot isolated
+/// via cloned `WeaponFiringData` / `FiringFunctionData` / `GunSwayData` bound per `WeaponFiring*`).
+pub const ShadowEbxMults = struct {
+    rof: f32 = 1.0,
+    mag: f32 = 1.0,
+    reload: f32 = 1.0,
+    overheat: f32 = 1.0,
+    recoil: f32 = 1.0,
+    spread: f32 = 1.0,
+
+    pub inline fn mul(self: ShadowEbxMults, other: ShadowEbxMults) ShadowEbxMults {
+        return .{
+            .rof = self.rof * other.rof,
+            .mag = self.mag * other.mag,
+            .reload = self.reload * other.reload,
+            .overheat = self.overheat * other.overheat,
+            .recoil = self.recoil * other.recoil,
+            .spread = self.spread * other.spread,
+        };
+    }
+
+    pub inline fn anyActive(self: ShadowEbxMults) bool {
+        return !nearOne(self.rof) or !nearOne(self.mag) or !nearOne(self.reload) or
+            !nearOne(self.overheat) or !nearOne(self.recoil) or !nearOne(self.spread);
+    }
+
+    pub inline fn eqlApprox(self: ShadowEbxMults, other: ShadowEbxMults) bool {
+        return @abs(self.rof - other.rof) < 1e-4 and
+            @abs(self.mag - other.mag) < 1e-4 and
+            @abs(self.reload - other.reload) < 1e-4 and
+            @abs(self.overheat - other.overheat) < 1e-4 and
+            @abs(self.recoil - other.recoil) < 1e-4 and
+            @abs(self.spread - other.spread) < 1e-4;
+    }
+
+    pub inline fn withSharedBallistics(self: ShadowEbxMults, speed: f32, grav: f32, drag: f32) EbxMults {
+        return .{
+            .rof = self.rof,
+            .mag = self.mag,
+            .reload = self.reload,
+            .overheat = self.overheat,
+            .recoil = self.recoil,
+            .spread = self.spread,
+            .speed = speed,
+            .grav = grav,
+            .drag = drag,
+        };
+    }
+};
+
+pub const ResolvedShadowSides = struct {
+    human: ShadowEbxMults = .{},
+    bot: ShadowEbxMults = .{},
+
+    pub inline fn isSplit(self: ResolvedShadowSides) bool {
+        return !self.human.eqlApprox(self.bot);
+    }
+};
+
+pub fn resolveSidePair(apply_to: TuningApplyTo, primary: ShadowEbxMults, bot_override: ShadowEbxMults) ResolvedShadowSides {
+    return switch (apply_to) {
+        .both => .{ .human = primary, .bot = primary },
+        .human_only => .{ .human = primary, .bot = .{} },
+        .bot_only => .{ .human = .{}, .bot = bot_override },
+        .split => .{ .human = primary, .bot = bot_override },
+    };
+}
+
+pub fn resolveEffectiveShadowSides(
+    global_apply: TuningApplyTo,
+    global_h: ShadowEbxMults,
+    global_b: ShadowEbxMults,
+    rule_apply: ?TuningApplyTo,
+    rule_h: ShadowEbxMults,
+    rule_b: ShadowEbxMults,
+) ResolvedShadowSides {
+    const g = resolveSidePair(global_apply, global_h, global_b);
+    if (rule_apply) |ra| {
+        const r = resolveSidePair(ra, rule_h, rule_b);
+        return .{
+            .human = g.human.mul(r.human),
+            .bot = g.bot.mul(r.bot),
+        };
+    }
+    return g;
+}
 
 pub const TuningFloatRange = struct {
     global_key: []const u8,
@@ -335,7 +434,19 @@ pub const TUNING_CHANNELS = [_]TuningFloatRange{
     .{ .global_key = "drag_mult", .weapon_key = "drag", .min = 0.0, .max = 100000.0 },
 };
 
+/// Optional 6 trailing columns on `weapon|...` (Phase 2 v2 format) and matching `global.*_bot` keys
+/// for independent bot-side Shadow Copy multipliers when `apply_to` is `bot_only` or `split`.
+pub const TUNING_BOT_EBX_CHANNELS = [_]TuningFloatRange{
+    .{ .global_key = "rof_mult_bot", .weapon_key = "rof_b", .min = 0.001, .max = 100000.0 },
+    .{ .global_key = "mag_mult_bot", .weapon_key = "mag_b", .min = 0.001, .max = 100000.0 },
+    .{ .global_key = "reload_mult_bot", .weapon_key = "reload_b", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "overheat_mult_bot", .weapon_key = "overheat_b", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "recoil_mult_bot", .weapon_key = "recoil_b", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "spread_mult_bot", .weapon_key = "spread_b", .min = 0.0, .max = 100000.0 },
+};
+
 pub const TUNING_WEAPON_COLS: usize = 3 + TUNING_CHANNELS.len;
+pub const TUNING_WEAPON_COLS_V2: usize = TUNING_WEAPON_COLS + TUNING_BOT_EBX_CHANNELS.len;
 
 /// Canonical boolean flag parser shared by `dinput8.dll` and `bf1-panel`.
 /// Accepts `true`/`yes`/`on` (case-insensitive), `false`/`no`/`off`, and base-10 integers (non-zero = true).
@@ -450,4 +561,35 @@ test "protocol invariants" {
     try std.testing.expect(!tuningTargetsAlias("MP18", "U_MP18_Factory"));
     try std.testing.expect(!tuningTargetsAlias("*", "U_MP18_Factory"));
     try std.testing.expect(tuningTargetsAlias("*", "*"));
+
+    // Phase 2 Shadow Copy side resolution
+    try std.testing.expectEqual(@as(usize, 6), TUNING_BOT_EBX_CHANNELS.len);
+    try std.testing.expectEqual(@as(usize, 26), TUNING_WEAPON_COLS_V2);
+    const s_both = resolveEffectiveShadowSides(.both, .{ .rof = 1.5 }, .{}, null, .{}, .{});
+    try std.testing.expect(!s_both.isSplit());
+    try std.testing.expectApproxEqAbs(@as(f32, 1.5), s_both.human.rof, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.5), s_both.bot.rof, 0.0001);
+
+    const s_ho = resolveEffectiveShadowSides(.both, .{ .mag = 2.0 }, .{}, .human_only, .{ .rof = 1.5, .recoil = 0.2 }, .{});
+    try std.testing.expect(s_ho.isSplit());
+    try std.testing.expectApproxEqAbs(@as(f32, 1.5), s_ho.human.rof, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0), s_ho.human.mag, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.2), s_ho.human.recoil, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), s_ho.bot.rof, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0), s_ho.bot.mag, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), s_ho.bot.recoil, 0.0001);
+
+    const s_split = resolveEffectiveShadowSides(
+        .human_only,
+        .{ .rof = 1.2 },
+        .{},
+        .split,
+        .{ .mag = 2.0 },
+        .{ .rof = 0.5, .recoil = 1.8 },
+    );
+    try std.testing.expect(s_split.isSplit());
+    try std.testing.expectApproxEqAbs(@as(f32, 1.2), s_split.human.rof, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0), s_split.human.mag, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), s_split.bot.rof, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.8), s_split.bot.recoil, 0.0001);
 }

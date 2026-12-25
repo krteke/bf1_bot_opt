@@ -172,6 +172,7 @@ export type TuningRootObj =
 export type TuningFieldOp = 'mul' | 'set';
 
 export interface TuningGlobal {
+  weapon_apply_to: TuningApplyTo;
   damage_human: number;
   damage_bot: number;
   blast_radius_human: number;
@@ -189,6 +190,12 @@ export interface TuningGlobal {
   speed_mult: number;
   gravity_mult: number;
   drag_mult: number;
+  rof_mult_bot: number;
+  mag_mult_bot: number;
+  reload_mult_bot: number;
+  overheat_mult_bot: number;
+  recoil_mult_bot: number;
+  spread_mult_bot: number;
 }
 
 export interface TuningWeaponRule {
@@ -211,6 +218,12 @@ export interface TuningWeaponRule {
   speed: number;
   grav: number;
   drag: number;
+  rof_b: number;
+  mag_b: number;
+  reload_b: number;
+  overheat_b: number;
+  recoil_b: number;
+  spread_b: number;
 }
 
 export interface TuningFieldRule {
@@ -286,6 +299,7 @@ export interface LivePanelData {
     enabled: boolean;
     has_weapons: boolean;
     has_fields: boolean;
+    has_shadows?: boolean;
     applied: number;
     snapshots: number;
     weapons: number;

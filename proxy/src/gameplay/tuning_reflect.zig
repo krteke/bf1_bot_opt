@@ -392,6 +392,13 @@ pub fn getObjectTypeName(obj: Addr, buf: []u8) ?[]const u8 {
     return readTypeInfoName(ci, buf);
 }
 
+/// Returns `TypeInfoData.m_totalSize` for a live `DataContainer*` via its runtime `ClassInfo`.
+pub fn getObjectTotalSize(obj: Addr) ?u16 {
+    const ci = getObjectClassInfo(obj) orelse return null;
+    const meta = readTypeInfoMeta(ci) orelse return null;
+    return if (meta.total_size >= 16) meta.total_size else null;
+}
+
 /// Resolve a non-array Class* pointer field directly on a live DataContainer via TypeInfo.
 pub fn resolveClassPtr(obj: Addr, field_name: []const u8) Addr {
     const ci = getObjectClassInfo(obj) orelse return 0;
@@ -547,6 +554,20 @@ pub fn patchPath(root_obj: Addr, dot_path: []const u8, is_mul: bool, value: f64)
     return applyResolvedField(rf, is_mul, value);
 }
 
+/// Directly patches a Frostbite field inside an owned Shadow Copy without touching `snapshots`.
+/// Reads the current (freshly cloned vanilla) bytes, computes the scaled/set scalar, and writes it.
+pub fn patchPathDirect(root_obj: Addr, dot_path: []const u8, is_mul: bool, value: f64) bool {
+    const rf = resolveFieldPath(root_obj, dot_path) orelse return false;
+    if (rf.addr == 0 or rf.size == 0 or !std.math.isFinite(value)) return false;
+    var cur_buf: [8]u8 = @splat(0);
+    if (!mem.spotRead(rf.addr, cur_buf[0..rf.size])) return false;
+    var out_buf: [8]u8 = @splat(0);
+    if (!computeScalarBytes(rf.kind, cur_buf[0..rf.size], is_mul, value, out_buf[0..rf.size])) return false;
+    if (!memWritable(rf.addr, rf.size)) return false;
+    atomicStoreScalar(rf.addr, out_buf[0..rf.size]);
+    return true;
+}
+
 pub fn patchFloatAddr(addr: Addr, mult: f64) u32 {
     var orig_v: f32 = 0.0;
     if (!snapshots.readOrigLive(addr, std.mem.asBytes(&orig_v)) or !std.math.isFinite(orig_v) or orig_v == 0.0) {
@@ -555,6 +576,18 @@ pub fn patchFloatAddr(addr: Addr, mult: f64) u32 {
     const nv: f32 = @floatCast(@as(f64, orig_v) * mult);
     if (!std.math.isFinite(nv)) return 0;
     return if (snapshots.writeLive(addr, .float32, std.mem.asBytes(&nv))) 1 else 0;
+}
+
+/// Directly scales a float inside an owned Shadow Copy without touching `snapshots`.
+pub fn patchFloatAddrDirect(addr: Addr, mult: f64) u32 {
+    var cur_v: f32 = 0.0;
+    if (!mem.spotRead(addr, std.mem.asBytes(&cur_v)) or !std.math.isFinite(cur_v) or cur_v == 0.0) {
+        return 0;
+    }
+    const nv: f32 = @floatCast(@as(f64, cur_v) * mult);
+    if (!std.math.isFinite(nv) or !memWritable(addr, 4)) return 0;
+    atomicStoreScalar(addr, std.mem.asBytes(&nv));
+    return 1;
 }
 
 /// Read original (pre-tuning) f32 at a raw address (returns null if unreadable or non-finite).

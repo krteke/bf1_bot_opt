@@ -24,12 +24,15 @@
     countModifiedWeaponChannels,
     EBX_CHANNEL_MAP,
     EBX_CHANNELS,
+    effectiveGlobalEbxMult,
     findManagedFieldRule,
     formatEbxLivePreview,
     formatLivePreview,
     isNearOne,
     resolveWeaponProfile,
     TUNING_ROOT_OBJS,
+    type EbxChannelSpec,
+    type GlobalNumericKey,
   } from '../lib/weaponProfiles';
 
   const TUNING_TABS = ['weapons', 'global', 'fields'] as const;
@@ -48,8 +51,8 @@
 
   const GLOBAL_COMBAT_PAIRS: {
     label: string;
-    hk: keyof TuningGlobal;
-    bk: keyof TuningGlobal;
+    hk: GlobalNumericKey;
+    bk: GlobalNumericKey;
     min: number;
     sliderMax: number;
   }[] = [
@@ -119,6 +122,7 @@
           ['已发现武器', String(shmT.weapons)],
           ['生效字段', String(shmT.applied)],
           ['原值备份槽', String(shmT.snapshots)],
+          ['Shadow 隔离', shmT.has_shadows ? '已激活' : '共享模式'],
         ],
       };
     }
@@ -133,7 +137,7 @@
           ['已发现武器', logT.weapons || '0'],
           ['生效字段', logT.applied || '0'],
           ['原值备份槽', logT.snapshots || '0'],
-          ['最近还原数', logT.restored || '0'],
+          ['Shadow 副本/绑定', `${logT.shadows || '0'} / ${logT.bindings || '0'}`],
         ],
       };
     }
@@ -263,25 +267,119 @@
     });
   }
 
+  const SHADOW_EBX_SPECS = EBX_CHANNELS.filter((c) => c.shadowIsolated);
+
   function setApplyMode(mode: TuningApplyTo) {
     if (!selectedWeapon) return;
+    const prev = selectedWeapon.apply_to;
     selectedWeapon.apply_to = mode;
     if (mode === 'human_only') {
       selectedWeapon.dmg_b = 1;
       selectedWeapon.br_b = 1;
       selectedWeapon.bd_b = 1;
       selectedWeapon.bi_b = 1;
+      for (const ch of SHADOW_EBX_SPECS) {
+        if (ch.botKey) selectedWeapon[ch.botKey] = 1;
+      }
     } else if (mode === 'bot_only') {
+      if (prev === 'both') {
+        selectedWeapon.dmg_b = selectedWeapon.dmg_h;
+        selectedWeapon.br_b = selectedWeapon.br_h;
+        selectedWeapon.bd_b = selectedWeapon.bd_h;
+        selectedWeapon.bi_b = selectedWeapon.bi_h;
+        for (const ch of SHADOW_EBX_SPECS) {
+          if (ch.botKey) selectedWeapon[ch.botKey] = selectedWeapon[ch.key];
+        }
+      }
       selectedWeapon.dmg_h = 1;
       selectedWeapon.br_h = 1;
       selectedWeapon.bd_h = 1;
       selectedWeapon.bi_h = 1;
+      for (const ch of SHADOW_EBX_SPECS) {
+        selectedWeapon[ch.key] = 1;
+      }
     } else if (mode === 'both') {
-      selectedWeapon.dmg_b = selectedWeapon.dmg_h;
-      selectedWeapon.br_b = selectedWeapon.br_h;
-      selectedWeapon.bd_b = selectedWeapon.bd_h;
-      selectedWeapon.bi_b = selectedWeapon.bi_h;
+      if (prev === 'bot_only') {
+        selectedWeapon.dmg_h = selectedWeapon.dmg_b;
+        selectedWeapon.br_h = selectedWeapon.br_b;
+        selectedWeapon.bd_h = selectedWeapon.bd_b;
+        selectedWeapon.bi_h = selectedWeapon.bi_b;
+        for (const ch of SHADOW_EBX_SPECS) {
+          if (ch.botKey) selectedWeapon[ch.key] = selectedWeapon[ch.botKey];
+        }
+      } else {
+        selectedWeapon.dmg_b = selectedWeapon.dmg_h;
+        selectedWeapon.br_b = selectedWeapon.br_h;
+        selectedWeapon.bd_b = selectedWeapon.bd_h;
+        selectedWeapon.bi_b = selectedWeapon.bi_h;
+        for (const ch of SHADOW_EBX_SPECS) {
+          if (ch.botKey) selectedWeapon[ch.botKey] = selectedWeapon[ch.key];
+        }
+      }
     }
+  }
+
+  function setGlobalWeaponApplyMode(mode: TuningApplyTo) {
+    if (!store.tuningDraft) return;
+    const g = store.tuningDraft.global;
+    const prev = g.weapon_apply_to ?? 'both';
+    g.weapon_apply_to = mode;
+    if (mode === 'human_only') {
+      for (const ch of SHADOW_EBX_SPECS) {
+        if (ch.globalBotKey) g[ch.globalBotKey] = 1;
+      }
+    } else if (mode === 'bot_only') {
+      if (prev === 'both') {
+        for (const ch of SHADOW_EBX_SPECS) {
+          if (ch.globalBotKey) g[ch.globalBotKey] = g[ch.globalKey] ?? 1;
+        }
+      }
+      for (const ch of SHADOW_EBX_SPECS) {
+        g[ch.globalKey] = 1;
+      }
+    } else if (mode === 'both') {
+      if (prev === 'bot_only') {
+        for (const ch of SHADOW_EBX_SPECS) {
+          if (ch.globalBotKey) g[ch.globalKey] = g[ch.globalBotKey] ?? 1;
+        }
+      } else {
+        for (const ch of SHADOW_EBX_SPECS) {
+          if (ch.globalBotKey) g[ch.globalBotKey] = g[ch.globalKey] ?? 1;
+        }
+      }
+    }
+  }
+
+  function updateWeaponEbx(spec: EbxChannelSpec, side: 'human' | 'bot', val: number) {
+    if (!selectedWeapon) return;
+    if (!spec.shadowIsolated || !spec.botKey) {
+      selectedWeapon[spec.key] = val;
+    } else if (selectedWeapon.apply_to === 'both') {
+      selectedWeapon[spec.key] = val;
+      selectedWeapon[spec.botKey] = val;
+    } else if (side === 'human') {
+      selectedWeapon[spec.key] = val;
+    } else {
+      selectedWeapon[spec.botKey] = val;
+    }
+    if (!isNearOne(val)) store.ensureTuningEnabled();
+  }
+
+  function updateGlobalEbx(spec: EbxChannelSpec, side: 'human' | 'bot', val: number) {
+    if (!store.tuningDraft) return;
+    const g = store.tuningDraft.global;
+    const mode = g.weapon_apply_to ?? 'both';
+    if (!spec.shadowIsolated || !spec.globalBotKey) {
+      g[spec.globalKey] = val;
+    } else if (mode === 'both') {
+      g[spec.globalKey] = val;
+      g[spec.globalBotKey] = val;
+    } else if (side === 'human') {
+      g[spec.globalKey] = val;
+    } else {
+      g[spec.globalBotKey] = val;
+    }
+    if (!isNearOne(val)) store.ensureTuningEnabled();
   }
 
   function updateWeaponCombat(key: 'dmg_h' | 'dmg_b' | 'br_h' | 'br_b' | 'bd_h' | 'bd_b' | 'bi_h' | 'bi_b', val: number) {
@@ -305,6 +403,7 @@
     const keys = [
       'dmg_h', 'dmg_b', 'br_h', 'br_b', 'bd_h', 'bd_b', 'bi_h', 'bi_b',
       'rof', 'mag', 'reload', 'overheat', 'recoil', 'spread', 'speed', 'grav', 'drag',
+      'rof_b', 'mag_b', 'reload_b', 'overheat_b', 'recoil_b', 'spread_b',
     ] as const;
     for (const k of keys) selectedWeapon[k] = 1;
     const low = selectedWeapon.target.toLowerCase();
@@ -324,6 +423,7 @@
     if (!store.tuningDraft) return;
     for (const ch of EBX_CHANNELS) {
       store.tuningDraft.global[ch.globalKey] = 1;
+      if (ch.globalBotKey) store.tuningDraft.global[ch.globalBotKey] = 1;
     }
   }
 
@@ -830,6 +930,29 @@
               </div>
             {/if}
 
+            <!-- Unified Weapon Isolation Scope Bar (Phase 2: Combat + Shadow Copy EBX) -->
+            <div class="bf-surface px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap">
+              <div class="min-w-0">
+                <div class="text-xs font-semibold text-bf-text">真人 / 人机生效范围（Phase 2 Shadow Copy 全隔离）</div>
+                <div class="text-[11px] text-bf-muted mt-0.5">
+                  伤害、爆炸、以及射速 / 弹匣 / 换弹 / 过热 / 后坐力 / 散布均可对真人与人机独立生效；调整弹匣容量即时刷新当前弹夹。
+                </div>
+              </div>
+              <div class="inline-flex p-0.5 rounded-md bg-[#0d1117] border border-white/8 shrink-0">
+                {#each APPLY_MODES as am (am.value)}
+                  <button
+                    type="button"
+                    onclick={() => setApplyMode(am.value)}
+                    class="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer transition-colors {selectedWeapon.apply_to === am.value
+                      ? 'bg-bf-brass/20 text-bf-brass-bright'
+                      : 'text-bf-muted hover:text-bf-text'}"
+                  >
+                    {am.label}
+                  </button>
+                {/each}
+              </div>
+            </div>
+
             <!-- Section B: Combat Damage & Blast (Human/Bot Isolated) -->
             {#if profile.showDamage || profile.showBlast}
               <div class="space-y-3">
@@ -837,20 +960,6 @@
                   <h4 class="text-xs font-semibold uppercase tracking-wider text-bf-muted">
                     伤害与爆炸倍率（真人 / 人机实时隔离）
                   </h4>
-
-                  <div class="inline-flex p-0.5 rounded-md bg-[#0d1117] border border-white/8">
-                    {#each APPLY_MODES as am (am.value)}
-                      <button
-                        type="button"
-                        onclick={() => setApplyMode(am.value)}
-                        class="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer transition-colors {selectedWeapon.apply_to === am.value
-                          ? 'bg-bf-brass/20 text-bf-brass-bright'
-                          : 'text-bf-muted hover:text-bf-text'}"
-                      >
-                        {am.label}
-                      </button>
-                    {/each}
-                  </div>
                 </div>
 
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -893,34 +1002,92 @@
               </div>
             {/if}
 
-            <!-- Section C: Archetype-Filtered EBX Multipliers -->
+            <!-- Section C: Archetype-Filtered EBX Multipliers (Phase 2 Shadow Copy Isolated) -->
             {#if profile.ebxKeys.length > 0}
               <div class="space-y-3">
-                <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
                   <h4 class="text-xs font-semibold uppercase tracking-wider text-bf-muted">
-                    基础性能 EBX 倍率（已按「{profile.badge}」隐藏无效通道）
+                    武器性能倍率（已按「{profile.badge}」隐藏无效通道）
                   </h4>
-                  <span class="text-[11px] text-bf-muted">自动备份原值，删除规则即还原</span>
+                  <span class="text-[11px] text-bf-muted">
+                    {#if selectedWeapon.apply_to === 'human_only'}
+                      射速/弹匣/换弹/过热/后坐/散布仅对真人生效（Shadow Copy 隔离）
+                    {:else if selectedWeapon.apply_to === 'bot_only'}
+                      射速/弹匣/换弹/过热/后坐/散布仅对人机生效（Shadow Copy 隔离）
+                    {:else if selectedWeapon.apply_to === 'split'}
+                      真人与人机独立 Shadow Copy 副本，各自互不干扰
+                    {:else}
+                      自动备份原值，删除规则即无损还原
+                    {/if}
+                  </span>
                 </div>
 
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {#each profile.ebxKeys as k (k)}
                     {const spec = $derived(EBX_CHANNEL_MAP[k])}
                     {const custom = $derived(profile.ebxLabels?.[k])}
-                    {const effMult = $derived(selectedWeapon[k] * (tuning.global[spec.globalKey] ?? 1))}
-                    <SliderNumber
-                      label={custom?.label ?? spec.label}
-                      hint={custom?.hint ?? spec.hint}
-                      preview={formatEbxLivePreview(k, liveWeapon?.orig, effMult)}
-                      value={selectedWeapon[k]}
-                      min={spec.min}
-                      sliderMax={spec.sliderMax}
-                      step={spec.step}
-                      onchange={(v) => {
-                        selectedWeapon[k] = v;
-                        if (!isNearOne(v)) store.ensureTuningEnabled();
-                      }}
-                    />
+                    {const baseLabel = $derived(custom?.label ?? spec.label)}
+                    {const baseHint = $derived(custom?.hint ?? spec.hint)}
+                    {#if spec.shadowIsolated && spec.botKey && selectedWeapon.apply_to === 'split'}
+                      {const effH = $derived(selectedWeapon[k] * effectiveGlobalEbxMult(tuning.global, spec, 'human'))}
+                      {const effB = $derived((selectedWeapon[spec.botKey] ?? 1) * effectiveGlobalEbxMult(tuning.global, spec, 'bot'))}
+                      <SliderNumber
+                        label={`真人 · ${baseLabel}`}
+                        hint={baseHint}
+                        preview={formatEbxLivePreview(k, liveWeapon?.orig, effH)}
+                        value={selectedWeapon[k]}
+                        min={spec.min}
+                        sliderMax={spec.sliderMax}
+                        step={spec.step}
+                        onchange={(v) => updateWeaponEbx(spec, 'human', v)}
+                      />
+                      <SliderNumber
+                        label={`人机 · ${baseLabel}`}
+                        hint={baseHint}
+                        preview={formatEbxLivePreview(k, liveWeapon?.orig, effB)}
+                        value={selectedWeapon[spec.botKey] ?? 1}
+                        min={spec.min}
+                        sliderMax={spec.sliderMax}
+                        step={spec.step}
+                        onchange={(v) => updateWeaponEbx(spec, 'bot', v)}
+                      />
+                    {:else if spec.shadowIsolated && spec.botKey && selectedWeapon.apply_to === 'bot_only'}
+                      {const effB = $derived((selectedWeapon[spec.botKey] ?? 1) * effectiveGlobalEbxMult(tuning.global, spec, 'bot'))}
+                      <SliderNumber
+                        label={`仅人机 · ${baseLabel}`}
+                        hint={baseHint}
+                        preview={formatEbxLivePreview(k, liveWeapon?.orig, effB)}
+                        value={selectedWeapon[spec.botKey] ?? 1}
+                        min={spec.min}
+                        sliderMax={spec.sliderMax}
+                        step={spec.step}
+                        onchange={(v) => updateWeaponEbx(spec, 'bot', v)}
+                      />
+                    {:else if spec.shadowIsolated && selectedWeapon.apply_to === 'human_only'}
+                      {const effH = $derived(selectedWeapon[k] * effectiveGlobalEbxMult(tuning.global, spec, 'human'))}
+                      <SliderNumber
+                        label={`仅真人 · ${baseLabel}`}
+                        hint={baseHint}
+                        preview={formatEbxLivePreview(k, liveWeapon?.orig, effH)}
+                        value={selectedWeapon[k]}
+                        min={spec.min}
+                        sliderMax={spec.sliderMax}
+                        step={spec.step}
+                        onchange={(v) => updateWeaponEbx(spec, 'human', v)}
+                      />
+                    {:else}
+                      {const effMult = $derived(selectedWeapon[k] * effectiveGlobalEbxMult(tuning.global, spec, 'human'))}
+                      <SliderNumber
+                        label={baseLabel}
+                        hint={baseHint}
+                        preview={formatEbxLivePreview(k, liveWeapon?.orig, effMult)}
+                        value={selectedWeapon[k]}
+                        min={spec.min}
+                        sliderMax={spec.sliderMax}
+                        step={spec.step}
+                        onchange={(v) => updateWeaponEbx(spec, 'human', v)}
+                      />
+                    {/if}
                   {/each}
                 </div>
               </div>
@@ -981,35 +1148,95 @@
         </section>
 
         <section class="bf-card p-5 space-y-4">
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
             <div>
-              <h3 class="text-sm font-semibold">全局武器 EBX 倍率（自动备份原值）</h3>
-              <p class="text-xs text-bf-muted mt-0.5">对局内全部武器共享生效，删除或归 1 即无损还原</p>
+              <h3 class="text-sm font-semibold">全局武器性能倍率（Shadow Copy 支持真人 / 人机隔离）</h3>
+              <p class="text-xs text-bf-muted mt-0.5">
+                射速、弹匣、换弹、过热、后坐力、散布支持按真人/人机独立生效；弹丸初速/重力/阻力为共享弹道
+              </p>
             </div>
-            <button
-              type="button"
-              onclick={resetGlobalEbx}
-              class="px-2.5 py-1 rounded text-xs bg-white/5 hover:bg-white/10 text-bf-muted hover:text-bf-text border border-white/8 cursor-pointer"
-            >
-              全部归 1
-            </button>
+            <div class="flex items-center gap-2 flex-wrap">
+              <div class="inline-flex p-0.5 rounded-md bg-[#0d1117] border border-white/8">
+                {#each APPLY_MODES as am (am.value)}
+                  <button
+                    type="button"
+                    onclick={() => setGlobalWeaponApplyMode(am.value)}
+                    class="px-2 py-1 rounded text-[11px] font-medium cursor-pointer transition-colors {(tuning.global.weapon_apply_to ?? 'both') === am.value
+                      ? 'bg-bf-brass/20 text-bf-brass-bright'
+                      : 'text-bf-muted hover:text-bf-text'}"
+                  >
+                    {am.label}
+                  </button>
+                {/each}
+              </div>
+              <button
+                type="button"
+                onclick={resetGlobalEbx}
+                class="px-2.5 py-1 rounded text-xs bg-white/5 hover:bg-white/10 text-bf-muted hover:text-bf-text border border-white/8 cursor-pointer"
+              >
+                全部归 1
+              </button>
+            </div>
           </div>
 
+          {const gMode = $derived(tuning.global.weapon_apply_to ?? 'both')}
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {#each EBX_CHANNELS as ch (ch.key)}
-              <SliderNumber
-                compact
-                label={ch.label}
-                hint={ch.hint}
-                value={tuning.global[ch.globalKey]}
-                min={ch.min}
-                sliderMax={ch.sliderMax}
-                step={ch.step}
-                onchange={(v) => {
-                  tuning.global[ch.globalKey] = v;
-                  if (!isNearOne(v)) store.ensureTuningEnabled();
-                }}
-              />
+              {#if ch.shadowIsolated && ch.globalBotKey && gMode === 'split'}
+                <SliderNumber
+                  compact
+                  label={`真人 · ${ch.label}`}
+                  hint={ch.hint}
+                  value={tuning.global[ch.globalKey]}
+                  min={ch.min}
+                  sliderMax={ch.sliderMax}
+                  step={ch.step}
+                  onchange={(v) => updateGlobalEbx(ch, 'human', v)}
+                />
+                <SliderNumber
+                  compact
+                  label={`人机 · ${ch.label}`}
+                  hint={ch.hint}
+                  value={tuning.global[ch.globalBotKey] ?? 1}
+                  min={ch.min}
+                  sliderMax={ch.sliderMax}
+                  step={ch.step}
+                  onchange={(v) => updateGlobalEbx(ch, 'bot', v)}
+                />
+              {:else if ch.shadowIsolated && ch.globalBotKey && gMode === 'bot_only'}
+                <SliderNumber
+                  compact
+                  label={`仅人机 · ${ch.label}`}
+                  hint={ch.hint}
+                  value={tuning.global[ch.globalBotKey] ?? 1}
+                  min={ch.min}
+                  sliderMax={ch.sliderMax}
+                  step={ch.step}
+                  onchange={(v) => updateGlobalEbx(ch, 'bot', v)}
+                />
+              {:else if ch.shadowIsolated && gMode === 'human_only'}
+                <SliderNumber
+                  compact
+                  label={`仅真人 · ${ch.label}`}
+                  hint={ch.hint}
+                  value={tuning.global[ch.globalKey]}
+                  min={ch.min}
+                  sliderMax={ch.sliderMax}
+                  step={ch.step}
+                  onchange={(v) => updateGlobalEbx(ch, 'human', v)}
+                />
+              {:else}
+                <SliderNumber
+                  compact
+                  label={ch.label}
+                  hint={ch.hint}
+                  value={tuning.global[ch.globalKey]}
+                  min={ch.min}
+                  sliderMax={ch.sliderMax}
+                  step={ch.step}
+                  onchange={(v) => updateGlobalEbx(ch, 'human', v)}
+                />
+              {/if}
             {/each}
           </div>
         </section>

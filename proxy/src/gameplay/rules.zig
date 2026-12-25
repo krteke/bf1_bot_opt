@@ -825,6 +825,9 @@ noinline fn t5PollRoster(manager: Addr, slots: Addr, count: u32, now: u64) void 
             const g = &view.guests.players[i];
             if (priority.t5GuestLive(g, view.guests.slots)) sight.inventory(g.player, g.body, -1);
         }
+        if (!state.alpha_server and tuning.isInitialized()) {
+            tuning.syncLocalClientWeapons();
+        }
     }
     if (loadout.t5_loadout_ready) t5ObserveElites(now, &view);
 
