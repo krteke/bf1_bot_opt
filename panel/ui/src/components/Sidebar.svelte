@@ -4,6 +4,7 @@
     ArchiveRestore,
     Ban,
     Crosshair,
+    HeartPulse,
     LayoutDashboard,
     ShieldAlert,
     SlidersHorizontal,
@@ -21,6 +22,7 @@
     { id: 'overview', label: '概览与开局', sub: '健康 · 独立服 · 启动' },
     { id: 'rules', label: 'AI 与战场规则', sub: '精英 · 瞄准 · 载具配额' },
     { id: 'bans', label: '武器与装备禁用', sub: '黑名单 · 家族/变体' },
+    { id: 'character', label: '角色与生存', sub: '移速 · 跳跃 · 锁血 · 血量' },
     { id: 'tuning', label: '武器数值工作台', sub: '分型调参 · 反射热改' },
     { id: 'telemetry', label: '实时监控与日志', sub: '兼容层 · Hook · 日志' },
     { id: 'backups', label: '预设与备份', sub: '回滚 · Diff · 预览' },
@@ -30,6 +32,7 @@
     store.getBanList('weapons').length + store.getBanList('gadgets').length,
   );
   const weaponRuleCount = $derived(store.tuningDraft?.weapons.length ?? 0);
+  const characterActiveCount = $derived(store.characterActiveCount);
   const tuningEnabled = $derived(store.tuningDraft?.enabled ?? false);
   const healthReady = $derived(store.diskState?.health?.ready ?? false);
 </script>
@@ -77,6 +80,8 @@
             <ShieldAlert class="w-4.5 h-4.5" />
           {:else if item.id === 'bans'}
             <Ban class="w-4.5 h-4.5" />
+          {:else if item.id === 'character'}
+            <HeartPulse class="w-4.5 h-4.5" />
           {:else if item.id === 'tuning'}
             <SlidersHorizontal class="w-4.5 h-4.5" />
           {:else if item.id === 'telemetry'}
@@ -104,6 +109,14 @@
         {:else if item.id === 'bans' && banCount > 0}
           <span class="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-bf-danger/15 text-bf-danger border border-bf-danger/30">
             {banCount}
+          </span>
+        {:else if item.id === 'character' && characterActiveCount > 0}
+          <span
+            class="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded border {tuningEnabled
+              ? 'bg-bf-ok/15 text-bf-ok border-bf-ok/30'
+              : 'bg-white/6 text-bf-muted border-white/10'}"
+          >
+            {characterActiveCount}
           </span>
         {:else if item.id === 'tuning'}
           {#if tuningEnabled}

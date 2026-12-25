@@ -1,6 +1,6 @@
 export type SyncMode = 'live' | 'respawn' | 'restart';
 export type FieldType = 'bool' | 'int' | 'enum' | 'weapon_ids' | 'gadget_ids';
-export type PageId = 'overview' | 'rules' | 'bans' | 'tuning' | 'telemetry' | 'backups';
+export type PageId = 'overview' | 'rules' | 'bans' | 'character' | 'tuning' | 'telemetry' | 'backups';
 
 export interface IdLabel {
   id: string;
@@ -196,6 +196,25 @@ export interface TuningGlobal {
   overheat_mult_bot: number;
   recoil_mult_bot: number;
   spread_mult_bot: number;
+  speed_mult_bot: number;
+  gravity_mult_bot: number;
+  drag_mult_bot: number;
+  vehicle_damage_human: number;
+  vehicle_damage_bot: number;
+  move_speed_human: number;
+  move_speed_bot: number;
+  sprint_speed_human: number;
+  sprint_speed_bot: number;
+  jump_height_human: number;
+  jump_height_bot: number;
+  god_mode_human: boolean;
+  god_mode_bot: boolean;
+  no_fall_damage_human: boolean;
+  no_fall_damage_bot: boolean;
+  damage_taken_human: number;
+  damage_taken_bot: number;
+  max_health_human: number;
+  max_health_bot: number;
 }
 
 export interface TuningWeaponRule {
@@ -224,6 +243,19 @@ export interface TuningWeaponRule {
   overheat_b: number;
   recoil_b: number;
   spread_b: number;
+  speed_b: number;
+  grav_b: number;
+  drag_b: number;
+}
+
+export interface TuningMobilityRule {
+  target: string;
+  move_h: number;
+  move_b: number;
+  sprint_h: number;
+  sprint_b: number;
+  jump_h: number;
+  jump_b: number;
 }
 
 export interface TuningFieldRule {
@@ -239,6 +271,7 @@ export interface TuningConfig {
   global: TuningGlobal;
   weapons: TuningWeaponRule[];
   fields: TuningFieldRule[];
+  mobility: TuningMobilityRule[];
 }
 
 export interface PanelStateResponse {
@@ -300,6 +333,8 @@ export interface LivePanelData {
     has_weapons: boolean;
     has_fields: boolean;
     has_shadows?: boolean;
+    has_phase3?: boolean;
+    has_survival?: boolean;
     applied: number;
     snapshots: number;
     weapons: number;

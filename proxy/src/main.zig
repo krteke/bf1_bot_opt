@@ -249,7 +249,7 @@ fn initMod() void {
                 log.plog("alpha5 player_elite stage=unavailable client layout or installation failed", .{});
             }
             if (state.alpha_phase == .game) {
-                tuning.clientStart(host_base);
+                tuning.startClientSync(host_base);
             }
             return;
         }

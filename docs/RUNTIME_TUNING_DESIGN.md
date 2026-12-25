@@ -8,15 +8,16 @@
 ## 1. 目标范围与非目标边界
 
 ### 1.1 目标能力
-在单文件合并代理 DLL（`zig-out/bin/dinput8.dll`）与原生 Linux 管理面板（`zig-out/bin/bf1-panel`）上提供**运行时数值热改系统**，覆盖 8 类核心数值：
-1. **伤害**（步兵受击分武器/分对象倍率；载具受击留待 Phase 2/3）
+在单文件合并代理 DLL（`zig-out/bin/dinput8.dll`）与原生 Linux 管理面板（`zig-out/bin/bf1-panel`）上提供**运行时数值热改系统**，覆盖 9 类核心数值（管理面板拆分「角色与生存」与「武器数值工作台」两个顶级导航页）：
+1. **伤害**（步兵受击 + 载具/战马受击分武器/分对象倍率，仅缩放正数伤害不触碰维修值）
 2. **爆炸半径与冲量**（内/外爆炸半径、爆炸伤害、冲击波与物理冲量）
 3. **射速**（全自动/连发射速、拉栓间隔）
 4. **弹匣与换弹**（弹匣容量、备弹数、换弹时间 `ReloadInfoArray`）
 5. **武器过热**（每发热量、散热速率、过热冷却延迟与惩罚时间）
 6. **后坐力与散布**（垂直/水平后坐力、首枪倍率、各姿态散布及 `GunSwayData` 曲线数组）
-7. **弹丸初速 / 下坠 / 阻力与特殊武器专属参数**（初速、重力、阻力、存活时长、火焰喷射/残火/灼烧、近炸半径、信号枪侦察半径、炸药布设上限与遥控距离、双弹匣/双模式修饰器等）
-8. **移速 / 跳高**（冲刺/移动速度、跳跃初速 — 留待 Phase 3）
+7. **弹丸初速 / 下坠 / 阻力与特殊武器专属参数**（初速、重力、阻力真人/人机双端全隔离，以及存活时长、火焰喷射/残火/灼烧、近炸半径、信号枪侦察半径、炸药布设上限与遥控距离、双弹匣/双模式修饰器等）
+8. **角色移速 / 冲刺 / 跳高**（`CharacterPhysicsEntity` 双端无锁隔离 + 可选手持武器联动）
+9. **角色生存与血量上限**（真人/人机独立锁血无敌、免疫撞墙/摔落伤害、全局承伤倍率、血量上限倍率及客户端 HUD 血条同步）
 
 ### 1.2 支持的运行形态与非目标
 - ✅ **`UseDedicatedServer=0`（单机 Solo 单进程）**：Client 与 Server 在同一 `bf1_no_drm.exe` 进程内，通过 `a5_client_weapon` + 服务端扫描统一热同步。
@@ -25,14 +26,16 @@
 
 ---
 
-## 2. 已实装核心架构（Phase 1 + Phase A/B + Phase 2 Shadow Copy 全隔离）
+## 2. 已实装核心架构（Phase 1 + Phase A/B + Phase 2 + Phase 3 全隔离与物理分流）
 
-### 2.1 共享协议与配置文件（`shared/protocol.zig` + `bf1bot_tuning.cfg` v2）
-- 配置文件为游戏目录下独立纯文本 **`bf1bot_tuning.cfg`**（由 `panel/src/tuning_store.zig` 原子写入并联动自动备份回滚；由 `proxy/src/gameplay/tuning.zig` 零分配解析）。
-- **17 条主通道 + 6 条 Bot 独立 Shadow Copy 通道**：
+### 2.1 共享协议与配置文件（`shared/protocol.zig` + `bf1bot_tuning.cfg` v3）
+- 配置文件为游戏目录下独立纯文本 **`bf1bot_tuning.cfg`**（由 `panel/src/tuning_store.zig` 原子写入并联动自动备份回滚；由 `proxy/src/gameplay/tuning.zig` 零分配解析，**完全向下兼容 v1 20 列与 v2 26 列旧配置**）。
+- **17 条主通道 + 9 条 Bot 独立隔离通道 + 8 条 Phase 3 全局通道 + 8 条角色生存通道 + 单武器移速联动**：
   - 8 条真人/人机隔离战斗通道（`dmg_h/b`, `br_h/b`, `bd_h/b`, `bi_h/b`）；
-  - 6 条 **Phase 2 Shadow Copy 真人/人机完全隔离**武器操作通道（`rof`, `mag`, `reload`, `overheat`, `recoil`, `spread`，配合 `apply_to = both / human_only / bot_only / split` 及可选后 6 列 `rof_b..spread_b`、全局 `global.weapon_apply_to` 与 `global.*_mult_bot`，向后兼容旧版 20 列格式）；
-  - 3 条共享弹道通道（`speed`, `grav`, `drag`；其中 `speed` 同步写入 Shadow `FiringFunctionData`，`grav`/`drag` 位于网络幽灵 `BulletEntityData`，留待 Phase 3 Spawn Hook 隔离）。
+  - 9 条 **Phase 2 + Phase 3 真人/人机完全隔离**武器与弹道通道（`rof`, `mag`, `reload`, `overheat`, `recoil`, `spread`, `speed`, `grav`, `drag`，配合 `apply_to = both / human_only / bot_only / split`、v3 29 列 `rof_b..drag_b` 及全局 `global.weapon_apply_to` / `global.*_mult_bot`）；
+  - 8 条 **Phase 3 全局通道**（`global.vehicle_damage_{human,bot}`、`global.move_speed_{human,bot}`、`global.sprint_speed_{human,bot}`、`global.jump_height_{human,bot}`）；
+  - 8 条 **角色生存通道**（`global.god_mode_{human,bot}`、`global.no_fall_damage_{human,bot}`、`global.damage_taken_{human,bot}`、`global.max_health_{human,bot}`）；
+  - 可选单武器移速联动行 `mobility|target|move_h|move_b|sprint_h|sprint_b|jump_h|jump_b`（最多 64 条，按与 `weapon|` 相同的匹配优先级叠加至当前手持武器）。
 - **武器匹配优先级**：精确变体名（自动归一化 `U_` 前缀，使客户端 `SoldierWeaponBlueprint` 名与服务端 `UnlockAsset` 名对齐）> 武器家族目录名 > 通配符 `*` > 全局默认。
 - **11 个 `TypeInfo` 反射根对象（`TuningRoot`）**：
   - `WeaponFiringData`、`FiringFunctionData`、`GunSwayData`、`BulletEntityData`（别名 `ProjectileEntityData`）、`ExplosionEntityData`（别名 `VeniceExplosionEntityData`）、`SoldierWeaponData`
@@ -42,7 +45,7 @@
   - `AltProjectileData`（由 `WeaponProjectileModifier.ProjectileData` 或 `AltFiringFunctionData+0xE0` 解析的副模式抛射物，回退 `SecondaryProjectileData`）
   - `WeaponModifier`（别名 `WeaponModifierBase`，遍历当前武器挂载的全部 `WeaponModifierData[].Modifiers[]` 实例并匹配字段）
 
-### 2.2 `TypeInfo` 运行时反射与瞬间无损还原（`proxy/src/gameplay/tuning_reflect.zig`）
+### 2.2 `TypeInfo` 运行时反射与瞬间无损还原（`proxy/src/gameplay/tuning/reflect.zig`）
 - 任意 `DataContainer` 调用 `vtable[0]()` (`GetType()`) 获取动态 `ClassInfo*`，沿 `m_super` 与 `m_fields` 解析最长 12 层点号路径（支持内联 `ValueType`、`Class*` 指针动态跳转、`Vec2`/`Vec3`/`Vec4` 分量），拒绝写入数组或指针长度字段。
 - **固定容量开放寻址原值快照表（`SnapshotStore`，4096 槽位）**：
   - 首次改写任意 `(addr, size)` 前永久锁存其真实原版字节 `orig[8]`，后续所有乘法计算均基于原版字节，杜绝连乘漂移。
@@ -71,7 +74,7 @@
 | `gadget_utility` | 医疗箱/弹药箱、针筒、扳手、潜望镜等 | `SupplyData.{Healing,Ammo}.{Radius,SupplyIncSpeed}`、`DefibActionCooldownTime`、`RechargeSpeed`、`TimeObjectIsSpotted`/`Range` |
 | `ballistic_std` | 冲锋枪、半自动步枪、手枪、维拉·佩罗萨 | `DeployTime`、`DamageFalloffStartDistance`、`DamageFalloffEndDistance` |
 
-### 2.5 Phase 2：Shadow Copy 真人/人机隔离与运行态即时刷新（`proxy/src/gameplay/tuning_shadow.zig`）
+### 2.5 Phase 2：Shadow Copy 真人/人机隔离与运行态即时刷新（`proxy/src/gameplay/tuning/shadow.zig`）
 - **零侵入式 Shadow Copy 池**：
   - 当某把武器在真人与人机侧存在参数差异（`human_only` / `bot_only` / `split`，含 `WeaponFiringData` / `FiringFunctionData` / `GunSwayData` 反射字段规则）时，原版 EBX 对象保持纯净不改，按需从懒分配的 `VirtualAlloc` 池（最多 96 把武器 × 2 侧 = 192 个 `ShadowBundle`）克隆 `WeaponFiringData`、`FiringFunctionData`、`GunSwayData` 及其 3 个前缀计数数组（`ReloadInfoArray`、`GunSwayData.Dispersion`、`GunSwayData.Recoil`）。
   - 克隆体 `m_refCnt` 写入高哨兵值 `0x10000000` 防止意外 `Release()`；经反汇编实证 `~WeaponFiring` (`0x1ad88d0`) 与 `~GunSway` (`0x1417b00`) 均不释放数据指针；网络幽灵 `ProjectileEntityData` / `ExplosionEntityData` 绝不克隆，保持指向原版资产。
@@ -86,38 +89,51 @@
 - **换图与关闭安全**：
   - 禁用或清空规则时先校验每个追踪 `WeaponFiring*` 虚表存活再原子还原回原版指针与原版缓存值；换图 `worldReset()` 时清空逻辑表而不触碰已卸载地图的旧指针，且保留 `VirtualAlloc` 池页不 `VirtualFree` 以杜绝异步析构 UAF。
 
+### 2.6 Phase 3：载具/战马受击伤害、弹丸 Spawn 全弹道隔离与角色移动/跳跃物理分流
+- **载具与战马受击伤害隔离（`a5_vehicle_dmg` + `a5_horse_dmg`）**：
+  - 拦截 `ServerVehicleHealthComponent::onDamage`（`0xd375b4`，覆盖唯一子类 `ServerBFVehicleHealthComponent` 全部坦克/飞机/舰船/巨兽/固定炮）与 `ServerHorseHealthComponent::onDamage`（`0x15f4c1b`，覆盖战马）。
+  - 仅对玩家发起的正数伤害按 `武器伤害倍率(side) × 全局载具受击倍率(side)` 缩放，**绝不触碰负数维修值或无攻击者碰撞伤害**；热路径复用双缓冲无锁 `rule_maps[2]`（内嵌 `veh_dmg_h` / `veh_dmg_b`）且经 `ActiveBit.VEHICLE_DMG` 原子短路放行。
+- **弹丸初速 / 重力 / 阻力双端全隔离（`ShadowBulletPool` + `a5_server_proj_launch` + `a5_client_bullet_init`）**：
+  - **初速 `speed`**：已升级纳入 `ShadowEbxMults`，直接隔离于 Phase 2 `ShadowBundle.ffd`（`Shot.InitialSpeed +0xA0`），0 ns 运行态开销。
+  - **重力 `grav` (`+0x140`) 与阻力 `drag` (`+0x144`)**：按需隔离（`isBallisticsSplit()` 为真时才分配，否则回退零拷贝原地 `SnapshotStore` 修改）。克隆体存放于持久化 `VirtualAlloc` 池 `ShadowBulletPool`（96 × 2 个 `ShadowBulletBundle`，`m_refCnt = 0x10000000`，保留原版 `ExplosionEntityData*` 等一切内部指针，**绝不替换网络幽灵 `FiringFunctionData+0xE0`**，换图不 `VirtualFree`）。
+  - 仅在单颗子弹生成边界绑定 `[bullet+0x30]` 与内嵌 `BulletPhysicsBase+0x10`（服务端 `ServerProjectileEntity::launch 0x1ad3be6` 校验 `ServerBulletEntity` 虚表 `0x2df9bc0` 并按 `unlock ^ orig_proj` 优先查表；客户端 `ClientBulletEntity::init 0x1b01f82` 校验 `0x2e001e0` 并按 `WeakPtr +0x2e0` 与主线程缓存 `local_client_player` 区分真人/人机）。**每帧弹道飞行 0 Hook / 0 ns 开销**。
+- **角色移动速度 / 冲刺 / 跳跃高度双端无锁隔离（`a5_char_physics_mult`）**：
+  - 统一挂接 `CharacterPhysicsEntity::update` 倍率拷贝点 **`0xec7d32`**（13 字节，覆盖 Server 与 Client），直接乘在原生 `Input.{move, sprint, jump}`（`rbp+0x58..+0x60`）之上，**100% 保留刺刀冲锋、开镜减速、泥地与状态触发器等原生倍率叠加**，双端预测零拉回。
+  - 服务端（`sight.inventory` → `syncServerSoldierMobility`）与客户端（`syncLocalClientWeapons` → `syncClientSoldierMobility`，经 `ClientSoldierWeaponsComponent+0x900 -> +0x08` 读取当前手持槽位）在低频边界通过 `Soldier+0x80` 4 级纯指针解链取得 `CharacterPhysicsEntity*`，将全局与手持武器联动倍率写入双缓冲无锁 RCU `mobility_maps[2]`（热路径 0 `ReadProcessMemory`、0 锁）。
+- **角色生存、防撞墙摔伤与血量上限双端同步（零新增 Hook）**：
+  - **锁血 / 免撞墙摔伤 / 全局承伤倍率**（`hooks.zig:survivalDamageMult` + `rules.zig:t5Damage`）：全部复用现有 `a5_host_hit`（`0x1585694`）并从无锁 RCU `RuleSnapshot.survival` 读取配置（0 锁、0 `ReadProcessMemory`）。始终优先放行 `DamageInfo+0xA4 & 0x08`（菜单“重新部署/自杀”与出界处决）；`no_fall_damage` 通过 **`*(u32*)(DamageGiverInfo+0x60) == 4 && (attacker == 0 || attacker == victim_player)`** 精准隔离高速撞墙与高处摔落，不误屏蔽枪弹、爆炸或敌方载具碾压；同时修正了独立服 `rules.t5Damage` 原先跳过无攻击者/自伤碰撞事件的分支。
+  - **血量上限倍率与 HUD 同步**（`maps.zig:resolveHealthTarget` + `client_sync.zig:syncServerSoldierHealth` / `syncClientSoldierHealth`）：服务端在低频边界 `sight.inventory` 读取 `ServerSoldierHealthComponent`（`Soldier+0x210`，虚表 `0x2cc65b0`）并按各自原版 `base_max` 缩放 `+0x24 m_maxHealth`、经虚表 `vt[32] setHealth (0x1580ea0)` 写保比新血量并触发网络幽灵复制（严禁对 `cur_hp <= 0` 已死亡士兵写血量，自然回血与医疗箱自动回满至新上限）；客户端在 `syncLocalClientWeapons` 遍历 `ClientSoldierEntity+0x38` 组件表定位 `BFClientSoldierHealthComponent`（虚表 `0x2d29f20`）同步 `+0x24` 使 HUD 血条比例对齐；归 `1.0` 或关闭总开关时自动无损恢复原版上限。
+
 ---
 
-## 3. 真人 vs 人机分流策略与 8 类数值规格
+## 3. 真人 vs 人机分流策略与 9 类数值规格
 
 在寒霜引擎中，手持同一把枪的真人和人机默认指向同一份共享 EBX Data，因此组合三种策略：
 
 | 策略 | 机制 | 真人/人机隔离 | 现状与适用范围 |
 | --- | --- | --- | --- |
-| **策略 A：原地修改共享 EBX Data** | 经快照表备份后直接原子写 `DataContainer` 字段 | ❌ 同枪真人和人机同步生效 | **已实装**：`both` 同步模式下的武器倍率、弹丸重力/阻力、特殊武器 `BulletEntityData`/`CustomWeaponData`/`WeaponModifier` 字段 |
-| **策略 B：事件/行为 Hook 拦截** | 在伤害、爆炸、弹丸 Spawn、物理计算处按实体身份动态缩放 | ✅ **100% 精准隔离** | **已实装**：步兵伤害（`a5Hit`）、爆炸半径/伤害/冲量（`detonateExec` 224B 栈上副本）；**待 Phase 3**：弹丸 Spawn、移速/跳高、载具受击 |
-| **策略 C：Shadow Copy 浅拷贝分流** | 为真人/人机按需分配 `WeaponFiringData` / `FiringFunctionData` / `GunSwayData` 副本并双端重绑定 `WeaponFiring*` / `GunSway*` | ✅ **100% 精准隔离 + 运行态 0 ns 开销** | **已实装（Phase 2）**：射速、弹匣（含当前弹夹即时刷新）、换弹、过热、后坐力、散布及 WFD/FFD/GunSway 反射字段；严禁克隆网络幽灵 `UnlockAsset` / `BulletEntityData` / `ExplosionEntityData` |
+| **策略 A：原地修改共享 EBX Data** | 经快照表备份后直接原子写 `DataContainer` 字段 | ❌ 同枪真人和人机同步生效 | **已实装**：`both` 同步模式下的武器与弹道倍率、特殊武器 `BulletEntityData`/`CustomWeaponData`/`WeaponModifier` 反射字段 |
+| **策略 B：事件/行为 Hook 拦截** | 在伤害、爆炸、弹丸 Spawn、物理倍率拷贝处按实体身份动态缩放或绑定 | ✅ **100% 精准隔离** | **已实装（Phase 1 + Phase 3）**：步兵伤害（`a5Hit`）、载具/战马受击（`a5_vehicle_dmg`/`a5_horse_dmg`）、爆炸（`detonateExec` 224B 栈上副本）、弹丸双端 Spawn（`a5_server_proj_launch`/`a5_client_bullet_init`）、角色移速/冲刺/跳高（`a5_char_physics_mult`） |
+| **策略 C：Shadow Copy 浅拷贝分流** | 为真人/人机按需分配 `ShadowBundle`（WFD/FFD/GunSway）与 `ShadowBulletBundle`（BulletEntityData）并在低频/Spawn 边界绑定 | ✅ **100% 精准隔离 + 运行态 0 ns 开销** | **已实装（Phase 2 + Phase 3）**：全部 9 项武器/弹道通道（射速、弹匣+即时刷新、换弹、过热、后坐力、散布、初速、重力、阻力）及 WFD/FFD/GunSway 反射字段；严禁克隆网络幽灵 `UnlockAsset` / `ExplosionEntityData` 或替换 `FiringFunctionData+0xE0` |
 
 ---
 
 ## 4. 热路径性能硬性规范（防止掉 Tick 与锁抖动）
 
-1. **边界化设计，严禁 Hook 弹丸每帧飞行步进**：EBX 修改运行态开销为 0 ns；伤害与爆炸仅在命中/起爆低频触发；未来弹道分流只在 Spawn 点执行，移速只在切枪/低频边界算好倍率。
-2. **热路径禁止 `ReadProcessMemory`（`mem.spot*`）**：在引擎同步回调的存活实体指针上，使用直接内存读判定真人 vs 人机（`fastIsHuman`：Solo 比对 `priority.t5_human`，独立服比对 `*(u64*)(player+0x38)` 与 `T5_BOT_BASE`）。
-3. **热路径禁止字符串比对与 `SRWLOCK`**：使用双缓冲无锁 RCU 指针哈希表 `rule_maps[2]`（键为 `unlock_asset` / `sw_data` / `expl` / `alt_expl` / `secondary_expl`）+ 全局原子位掩码 `active_mask` 入口短路放行。
+1. **边界化设计，严禁 Hook 弹丸每帧飞行步进**：EBX/Shadow 修改运行态开销为 0 ns；伤害与爆炸仅在命中/起爆触发；弹道分流仅在 Spawn/Init 点执行一次；移速仅在低频边界算好倍率并由 `0xec7d32` 查表乘 3 个浮点。
+2. **热路径禁止 `ReadProcessMemory`（`mem.spot*`）**：在引擎同步回调的存活实体指针上，使用直接内存读判定真人 vs 人机（`fastIsHuman`：Solo 比对 `priority.t5_human`，独立服比对 `*(u64*)(player+0x38)` 与 `T5_BOT_BASE`；客户端比对 `cached_local_client_player` 与 `ClientPlayer+0x1dd1 & 4`）。
+3. **热路径禁止字符串比对与 `SRWLOCK`**：使用双缓冲无锁 RCU 指针哈希表 `rule_maps[2]`、`bullet_maps[2]`、`mobility_maps[2]` + 全局原子位掩码 `active_mask` 入口短路放行。
 4. **验收红线**：64 人 60Hz 激战场景下，复用日志 `test5 perf roster` 监控 `avg_us` / `peak_us` / `callback_max_ms` / `callback_over_50ms`，不得引入新增超 50ms 尖峰。
 
 ---
 
-## 5. 实施进度与后续路线图
+## 5. 实施进度与后续验证
 
 ### 已完成
-- **✅ Phase 1（基础底座 + 反射 + 双端同步）**：`tuning_reflect.zig` 反射与 32768 槽位原值快照表、`shared/shm.zig` 尾部扩展（`0x828` 起）、`a5Hit` 与 `ServerExplosionEntity::detonate` 真人/人机隔离、`a5_client_weapon` + `Main::updateClient` 主线程帧同步、`bf1bot_tuning.cfg` 原子存储与回滚。
+- **✅ Phase 1（基础底座 + 反射 + 双端同步）**：`tuning/reflect.zig` 反射与 32768 槽位原值快照表、`shared/shm.zig` 尾部扩展（`0x828` 起）、`a5Hit` 与 `ServerExplosionEntity::detonate` 真人/人机隔离、`a5_client_weapon` + `Main::updateClient` 主线程帧同步、`bf1bot_tuning.cfg` 原子存储与回滚。
 - **✅ Phase A + Phase B（现代化前端 + 特殊武器深度扩展）**：Svelte 5 + Tailwind CSS v4 面板与 11 类武器分型工作台、`WeaponModifierData[]` 双模式遍历与 `CloneWeapon` 全槽位注册、11 个 `TuningRoot` 根对象、`bf1bot_weapons_live.json` + `GET /api/weapons/live` 局内自省（原版值 → 调后值预览 + 共享资产警示）。
-- **✅ Phase 2（武器性能「真人 vs 人机」完全隔离 + 运行态即时刷新）**：`tuning_shadow.zig` Shadow Copy 管理器（克隆 `WeaponFiringData`/`FiringFunctionData`/`GunSwayData` 与 3 个前缀数组，双端绑定 `ServerSoldierWeapon` 与本地 `ClientSoldierWeapon`）、支持 `both / human_only / bot_only / split` 的 `bf1bot_tuning.cfg` v2 与面板双栏控制、`WeaponFiring` 缓存射速/过热/补给参数及 `m_projectilesLoaded`/`m_projectilesInMagazines` 即时刷新。
+- **✅ Phase 2（武器性能「真人 vs 人机」完全隔离 + 运行态即时刷新）**：`tuning/shadow.zig` Shadow Copy 管理器（克隆 `WeaponFiringData`/`FiringFunctionData`/`GunSwayData` 与 3 个前缀数组，双端绑定 `ServerSoldierWeapon` 与本地 `ClientSoldierWeapon`）、支持 `both / human_only / bot_only / split` 的 `bf1bot_tuning.cfg` 与面板双栏控制、`WeaponFiring` 缓存射速/过热/补给参数及 `m_projectilesLoaded`/`m_projectilesInMagazines` 即时刷新。
+- **✅ Phase 3（载具/战马受击、弹丸 Spawn 全弹道隔离、角色物理与生存系统）**：5 处零冲突 Hook（`a5_vehicle_dmg` / `a5_horse_dmg` / `a5_server_proj_launch` / `a5_client_bullet_init` / `a5_char_physics_mult`）、`ShadowBulletPool` 持久化弹道克隆池、双端无锁 RCU `bullet_maps[2]` 与 `mobility_maps[2]`、零新增 Hook 角色生存与血量上限同步（锁血/免撞墙摔伤/全局承伤/血量上限+客户端 HUD 同步）、`bf1bot_tuning.cfg` v3（29 列 + 全局物理与生存通道 + `mobility|` 单武器联动，向下兼容 v1/v2）、SHM `HAS_PHASE3` / `HAS_SURVIVAL` 状态标志，以及拆分为独立顶级页「角色与生存」与纯武器向「武器数值工作台」的 Svelte 5 前端界面。
 
-### 待实施（按需开启）
-- **Phase 3：弹道、载具伤害与角色移动物理分流**
-  1. 逆向并挂接 `Server/ClientProjectile` Spawn Hook，实现弹丸初速/重力/阻力的真人/人机双端隔离（不克隆 `BulletEntityData`）。
-  2. 逆向并挂接 `Server/ClientSoldierPhysicsComponent` 移速/跳高分流（支持按当前手持武器联动）及 `ServerVehicleHealthComponent` 载具受击伤害 Hook。
-  3. 64 人满编 60Hz 独立服双开 + Solo 长时换图与 `test5 perf roster` 压测验证。
+### 实机回归建议
+- 在 64 人满编 60Hz 独立服双开（`UseDedicatedServer=1`）与单机 Solo（`UseDedicatedServer=0`）下连续换图实测：验证载具受击 vs 维修分离、真人零重力/高初速与人机原版弹道隔离、全局与手持武器移速/冲刺/跳高零拉回，以及 `test5 perf roster` 无新增超 50ms 尖峰。

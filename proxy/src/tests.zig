@@ -5,7 +5,9 @@ test {
     _ = @import("linux/xca.zig");
     _ = @import("gameplay/loadout.zig");
     _ = @import("gameplay/sight.zig");
-    _ = @import("gameplay/tuning_reflect.zig");
-    _ = @import("gameplay/tuning_shadow.zig");
-    _ = @import("gameplay/tuning.zig");
+    _ = @import("gameplay/tuning/reflect.zig");
+    _ = @import("gameplay/tuning/shadow.zig");
+    _ = @import("gameplay/tuning/config.zig");
+    _ = @import("gameplay/tuning/maps.zig");
+    _ = @import("gameplay/tuning/export_json.zig");
 }

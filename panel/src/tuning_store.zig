@@ -8,6 +8,10 @@ const live_sync = @import("live_sync.zig");
 
 pub const CHANNEL_COUNT: usize = protocol.TUNING_CHANNELS.len;
 pub const BOT_EBX_COUNT: usize = protocol.TUNING_BOT_EBX_CHANNELS.len;
+pub const PHASE3_GLOBAL_COUNT: usize = protocol.TUNING_PHASE3_GLOBALS.len;
+pub const MOBILITY_CHANNEL_COUNT: usize = protocol.TUNING_MOBILITY_CHANNELS.len;
+pub const SURVIVAL_BOOL_COUNT: usize = protocol.TUNING_SURVIVAL_BOOLS.len;
+pub const SURVIVAL_FLOAT_COUNT: usize = protocol.TUNING_SURVIVAL_FLOATS.len;
 
 pub const WeaponRule = struct {
     target: []const u8,
@@ -24,13 +28,22 @@ pub const FieldRule = struct {
     value: f64 = 1.0,
 };
 
+pub const MobilityRule = struct {
+    target: []const u8,
+    values: [MOBILITY_CHANNEL_COUNT]f32 = @splat(1.0),
+};
+
 pub const TuningConfig = struct {
     enabled: bool = false,
     global_weapon_apply_to: protocol.TuningApplyTo = .both,
     global: [CHANNEL_COUNT]f32 = @splat(1.0),
     global_bot_ebx: [BOT_EBX_COUNT]f32 = @splat(1.0),
+    global_phase3: [PHASE3_GLOBAL_COUNT]f32 = @splat(1.0),
+    global_survival_bools: [SURVIVAL_BOOL_COUNT]bool = @splat(false),
+    global_survival_floats: [SURVIVAL_FLOAT_COUNT]f32 = @splat(1.0),
     weapons: []const WeaponRule = &.{},
     fields: []const FieldRule = &.{},
+    mobility: []const MobilityRule = &.{},
 
     pub fn defaults() TuningConfig {
         return .{};
@@ -48,6 +61,20 @@ pub const TuningConfig = struct {
         for (protocol.TUNING_BOT_EBX_CHANNELS, 0..) |ch, i| {
             try w.print(",{f}:", .{std.json.fmt(ch.global_key, .{})});
             try writeTrimFloat(w, self.global_bot_ebx[i], 4);
+        }
+        for (protocol.TUNING_PHASE3_GLOBALS, 0..) |ch, i| {
+            try w.print(",{f}:", .{std.json.fmt(ch.global_key, .{})});
+            try writeTrimFloat(w, self.global_phase3[i], 4);
+        }
+        for (protocol.TUNING_SURVIVAL_BOOLS, 0..) |key, i| {
+            try w.print(",{f}:{s}", .{
+                std.json.fmt(key, .{}),
+                if (self.global_survival_bools[i]) "true" else "false",
+            });
+        }
+        for (protocol.TUNING_SURVIVAL_FLOATS, 0..) |ch, i| {
+            try w.print(",{f}:", .{std.json.fmt(ch.global_key, .{})});
+            try writeTrimFloat(w, self.global_survival_floats[i], 4);
         }
         try w.writeAll("},\"weapons\":[");
         for (self.weapons, 0..) |row, wi| {
@@ -78,6 +105,16 @@ pub const TuningConfig = struct {
             try writeTrimFloat(w, fr.value, 6);
             try w.writeByte('}');
         }
+        try w.writeAll("],\"mobility\":[");
+        for (self.mobility, 0..) |mr, mi| {
+            if (mi != 0) try w.writeByte(',');
+            try w.print("{{\"target\":{f}", .{std.json.fmt(mr.target, .{})});
+            for (protocol.TUNING_MOBILITY_CHANNELS, 0..) |ch, ci| {
+                try w.print(",{f}:", .{std.json.fmt(ch.weapon_key, .{})});
+                try writeTrimFloat(w, mr.values[ci], 4);
+            }
+            try w.writeByte('}');
+        }
         try w.writeAll("]}");
     }
 
@@ -87,7 +124,7 @@ pub const TuningConfig = struct {
         try w.writeAll(
             "# BF1BOT Runtime Numerical Tuning\n" ++
                 "# Auto-backed-up original values are restored losslessly when rules are removed or disabled.\n" ++
-                "version=2\n",
+                "version=3\n",
         );
         try w.print("enabled={d}\n\n", .{@intFromBool(self.enabled)});
         try w.print("global.weapon_apply_to={s}\n", .{self.global_weapon_apply_to.name()});
@@ -101,8 +138,21 @@ pub const TuningConfig = struct {
             try writeTrimFloat(w, self.global_bot_ebx[i], 4);
             try w.writeByte('\n');
         }
+        for (protocol.TUNING_PHASE3_GLOBALS, 0..) |ch, i| {
+            try w.print("global.{s}=", .{ch.global_key});
+            try writeTrimFloat(w, self.global_phase3[i], 4);
+            try w.writeByte('\n');
+        }
+        for (protocol.TUNING_SURVIVAL_BOOLS, 0..) |key, i| {
+            try w.print("global.{s}={d}\n", .{ key, @intFromBool(self.global_survival_bools[i]) });
+        }
+        for (protocol.TUNING_SURVIVAL_FLOATS, 0..) |ch, i| {
+            try w.print("global.{s}=", .{ch.global_key});
+            try writeTrimFloat(w, self.global_survival_floats[i], 4);
+            try w.writeByte('\n');
+        }
         if (self.weapons.len > 0) {
-            try w.writeAll("\n# weapon|target|apply_to|dmg_h|dmg_b|br_h|br_b|bd_h|bd_b|bi_h|bi_b|rof|mag|reload|overheat|recoil|spread|speed|grav|drag|rof_b|mag_b|reload_b|overheat_b|recoil_b|spread_b\n");
+            try w.writeAll("\n# weapon|target|apply_to|dmg_h|dmg_b|br_h|br_b|bd_h|bd_b|bi_h|bi_b|rof|mag|reload|overheat|recoil|spread|speed|grav|drag|rof_b|mag_b|reload_b|overheat_b|recoil_b|spread_b|speed_b|grav_b|drag_b\n");
             for (self.weapons) |row| {
                 try w.print("weapon|{s}|{s}", .{ row.target, row.apply_to.name() });
                 for (row.values) |val| {
@@ -110,6 +160,17 @@ pub const TuningConfig = struct {
                     try writeTrimFloat(w, val, 4);
                 }
                 for (row.bot_ebx) |val| {
+                    try w.writeByte('|');
+                    try writeTrimFloat(w, val, 4);
+                }
+                try w.writeByte('\n');
+            }
+        }
+        if (self.mobility.len > 0) {
+            try w.writeAll("\n# mobility|target|move_h|move_b|sprint_h|sprint_b|jump_h|jump_b\n");
+            for (self.mobility) |mr| {
+                try w.print("mobility|{s}", .{mr.target});
+                for (mr.values) |val| {
                     try w.writeByte('|');
                     try writeTrimFloat(w, val, 4);
                 }
@@ -212,17 +273,40 @@ pub fn validateFromJson(arena: std.mem.Allocator, raw: std.json.Value, err_out: 
                     }
                 }
             }
-            var has_any_bot = false;
+            var has_any_bot_handling = false;
+            var has_any_bot_ballistics = false;
             for (protocol.TUNING_BOT_EBX_CHANNELS, 0..) |ch, i| {
                 if (g_val.object.get(ch.global_key)) |jv| {
                     if (jsonToFloat(jv)) |f| {
                         out.global_bot_ebx[i] = cleanChannelFloat(f, ch.min, ch.max);
-                        has_any_bot = true;
+                        if (i < 6) has_any_bot_handling = true else has_any_bot_ballistics = true;
                     }
                 }
             }
-            if (!has_any_bot and out.global_weapon_apply_to == .both) {
-                @memcpy(&out.global_bot_ebx, out.global[8..14]);
+            if (!has_any_bot_handling and out.global_weapon_apply_to == .both) {
+                @memcpy(out.global_bot_ebx[0..6], out.global[8..14]);
+            }
+            if (!has_any_bot_ballistics and (out.global_weapon_apply_to == .both or out.global_weapon_apply_to == .split)) {
+                @memcpy(out.global_bot_ebx[6..9], out.global[14..17]);
+            }
+            for (protocol.TUNING_PHASE3_GLOBALS, 0..) |ch, i| {
+                if (g_val.object.get(ch.global_key)) |jv| {
+                    if (jsonToFloat(jv)) |f| {
+                        out.global_phase3[i] = cleanChannelFloat(f, ch.min, ch.max);
+                    }
+                }
+            }
+            for (protocol.TUNING_SURVIVAL_BOOLS, 0..) |key, i| {
+                if (g_val.object.get(key)) |jv| {
+                    out.global_survival_bools[i] = jsonToBool(jv);
+                }
+            }
+            for (protocol.TUNING_SURVIVAL_FLOATS, 0..) |ch, i| {
+                if (g_val.object.get(ch.global_key)) |jv| {
+                    if (jsonToFloat(jv)) |f| {
+                        out.global_survival_floats[i] = cleanChannelFloat(f, ch.min, ch.max);
+                    }
+                }
             }
         }
     }
@@ -260,21 +344,60 @@ pub fn validateFromJson(arena: std.mem.Allocator, raw: std.json.Value, err_out: 
                         }
                     }
                 }
-                var has_bot_key = false;
+                var has_bot_handling = false;
+                var has_bot_ballistics = false;
                 for (protocol.TUNING_BOT_EBX_CHANNELS, 0..) |ch, ci| {
                     if (item.object.get(ch.weapon_key)) |jv| {
                         if (jsonToFloat(jv)) |f| {
                             row.bot_ebx[ci] = cleanChannelFloat(f, ch.min, ch.max);
-                            has_bot_key = true;
+                            if (ci < 6) has_bot_handling = true else has_bot_ballistics = true;
                         }
                     }
                 }
-                if (!has_bot_key and (row.apply_to == .both or row.apply_to == .bot_only)) {
-                    @memcpy(&row.bot_ebx, row.values[8..14]);
+                if (!has_bot_handling and (row.apply_to == .both or row.apply_to == .bot_only)) {
+                    @memcpy(row.bot_ebx[0..6], row.values[8..14]);
+                }
+                if (!has_bot_ballistics and row.apply_to != .human_only) {
+                    @memcpy(row.bot_ebx[6..9], row.values[14..17]);
                 }
                 try list.append(arena, row);
             }
             out.weapons = list.items;
+        }
+    }
+
+    if (obj.get("mobility")) |m_val| {
+        if (m_val == .array) {
+            var list: std.ArrayList(MobilityRule) = .empty;
+            const limit = @min(m_val.array.items.len, protocol.TUNING_MAX_MOBILITY);
+            for (m_val.array.items[0..limit]) |item| {
+                if (item != .object) continue;
+                const target = std.mem.trim(u8, jsonGetStr(item.object, "target"), " \t\r\n");
+                if (!protocol.isValidTuningTarget(target)) {
+                    err_out.* = try std.fmt.allocPrint(arena, "非法移速联动目标 ID: '{s}'", .{target});
+                    return error.InvalidInput;
+                }
+                for (list.items) |prev| {
+                    if (protocol.tuningTargetsAlias(prev.target, target)) {
+                        err_out.* = try std.fmt.allocPrint(
+                            arena,
+                            "存在等价的重复移速联动规则: '{s}' 与 '{s}'",
+                            .{ prev.target, target },
+                        );
+                        return error.InvalidInput;
+                    }
+                }
+                var mr: MobilityRule = .{ .target = try arena.dupe(u8, target) };
+                for (protocol.TUNING_MOBILITY_CHANNELS, 0..) |ch, ci| {
+                    if (item.object.get(ch.weapon_key)) |jv| {
+                        if (jsonToFloat(jv)) |f| {
+                            mr.values[ci] = cleanChannelFloat(f, ch.min, ch.max);
+                        }
+                    }
+                }
+                try list.append(arena, mr);
+            }
+            out.mobility = list.items;
         }
     }
 
@@ -331,6 +454,9 @@ pub fn parseCfg(arena: std.mem.Allocator, raw_in: []const u8) !TuningConfig {
 
     var weapons: std.ArrayList(WeaponRule) = .empty;
     var fields: std.ArrayList(FieldRule) = .empty;
+    var mobility: std.ArrayList(MobilityRule) = .empty;
+    var has_global_bot_handling = false;
+    var has_global_bot_ballistics = false;
 
     var it = std.mem.splitScalar(u8, data, '\n');
     while (it.next()) |raw_line| {
@@ -356,15 +482,43 @@ pub fn parseCfg(arena: std.mem.Allocator, raw_in: []const u8) !TuningConfig {
                 const f = std.fmt.parseFloat(f64, std.mem.trim(u8, cols[3 + ci], " \t")) catch 1.0;
                 row.values[ci] = cleanChannelFloat(f, ch.min, ch.max);
             }
-            if (nc >= protocol.TUNING_WEAPON_COLS_V2) {
+            if (nc >= protocol.TUNING_WEAPON_COLS_V3) {
                 for (protocol.TUNING_BOT_EBX_CHANNELS, 0..) |ch, ci| {
                     const f = std.fmt.parseFloat(f64, std.mem.trim(u8, cols[protocol.TUNING_WEAPON_COLS + ci], " \t")) catch 1.0;
                     row.bot_ebx[ci] = cleanChannelFloat(f, ch.min, ch.max);
                 }
+            } else if (nc >= protocol.TUNING_WEAPON_COLS_V2) {
+                for (protocol.TUNING_BOT_EBX_CHANNELS[0..6], 0..) |ch, ci| {
+                    const f = std.fmt.parseFloat(f64, std.mem.trim(u8, cols[protocol.TUNING_WEAPON_COLS + ci], " \t")) catch 1.0;
+                    row.bot_ebx[ci] = cleanChannelFloat(f, ch.min, ch.max);
+                }
+                if (row.apply_to != .human_only) {
+                    @memcpy(row.bot_ebx[6..9], row.values[14..17]);
+                }
             } else if (row.apply_to == .both or row.apply_to == .bot_only) {
-                @memcpy(&row.bot_ebx, row.values[8..14]);
+                @memcpy(&row.bot_ebx, row.values[8..17]);
             }
             try weapons.append(arena, row);
+            continue;
+        }
+
+        if (std.mem.startsWith(u8, line, "mobility|")) {
+            if (mobility.items.len >= protocol.TUNING_MAX_MOBILITY) continue;
+            var cols: [10][]const u8 = undefined;
+            var nc: usize = 0;
+            var cit = std.mem.splitScalar(u8, line, '|');
+            while (cit.next()) |col| {
+                if (nc >= cols.len) break;
+                cols[nc] = col;
+                nc += 1;
+            }
+            if (nc < protocol.TUNING_MOBILITY_COLS or !protocol.isValidTuningTarget(cols[1])) continue;
+            var mr: MobilityRule = .{ .target = try arena.dupe(u8, cols[1]) };
+            for (protocol.TUNING_MOBILITY_CHANNELS, 0..) |ch, ci| {
+                const f = std.fmt.parseFloat(f64, std.mem.trim(u8, cols[2 + ci], " \t")) catch 1.0;
+                mr.values[ci] = cleanChannelFloat(f, ch.min, ch.max);
+            }
+            try mobility.append(arena, mr);
             continue;
         }
 
@@ -416,6 +570,36 @@ pub fn parseCfg(arena: std.mem.Allocator, raw_in: []const u8) !TuningConfig {
                         if (std.ascii.eqlIgnoreCase(gk, ch.global_key)) {
                             const f = std.fmt.parseFloat(f64, v) catch 1.0;
                             out.global_bot_ebx[i] = cleanChannelFloat(f, ch.min, ch.max);
+                            if (i < 6) has_global_bot_handling = true else has_global_bot_ballistics = true;
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if (!matched) {
+                    for (protocol.TUNING_PHASE3_GLOBALS, 0..) |ch, i| {
+                        if (std.ascii.eqlIgnoreCase(gk, ch.global_key)) {
+                            const f = std.fmt.parseFloat(f64, v) catch 1.0;
+                            out.global_phase3[i] = cleanChannelFloat(f, ch.min, ch.max);
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if (!matched) {
+                    for (protocol.TUNING_SURVIVAL_BOOLS, 0..) |key, i| {
+                        if (std.ascii.eqlIgnoreCase(gk, key)) {
+                            out.global_survival_bools[i] = protocol.parseBoolFlag(v, false);
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if (!matched) {
+                    for (protocol.TUNING_SURVIVAL_FLOATS, 0..) |ch, i| {
+                        if (std.ascii.eqlIgnoreCase(gk, ch.global_key)) {
+                            const f = std.fmt.parseFloat(f64, v) catch 1.0;
+                            out.global_survival_floats[i] = cleanChannelFloat(f, ch.min, ch.max);
                             break;
                         }
                     }
@@ -424,8 +608,16 @@ pub fn parseCfg(arena: std.mem.Allocator, raw_in: []const u8) !TuningConfig {
         }
     }
 
+    if (!has_global_bot_handling and out.global_weapon_apply_to == .both) {
+        @memcpy(out.global_bot_ebx[0..6], out.global[8..14]);
+    }
+    if (!has_global_bot_ballistics and (out.global_weapon_apply_to == .both or out.global_weapon_apply_to == .split)) {
+        @memcpy(out.global_bot_ebx[6..9], out.global[14..17]);
+    }
+
     out.weapons = weapons.items;
     out.fields = fields.items;
+    out.mobility = mobility.items;
     return out;
 }
 
@@ -456,9 +648,12 @@ test "TuningConfig JSON validate -> renderCfg -> parseCfg roundtrip" {
     const input_json =
         \\{
         \\  "enabled": true,
-        \\  "global": { "weapon_apply_to": "split", "damage_human": 2.5, "blast_radius_human": 3.0, "rof_mult": 1.25, "rof_mult_bot": 0.75, "recoil_mult_bot": 1.8 },
+        \\  "global": { "weapon_apply_to": "split", "damage_human": 2.5, "blast_radius_human": 3.0, "rof_mult": 1.25, "rof_mult_bot": 0.75, "recoil_mult_bot": 1.8, "speed_mult": 2.0, "speed_mult_bot": 0.8, "gravity_mult": 0.5, "gravity_mult_bot": 1.4, "vehicle_damage_human": 3.0, "vehicle_damage_bot": 0.5, "move_speed_human": 1.4, "jump_height_human": 2.2, "god_mode_human": true, "no_fall_damage_human": true, "no_fall_damage_bot": false, "damage_taken_human": 0.25, "damage_taken_bot": 2.0, "max_health_human": 3.5, "max_health_bot": 0.5 },
         \\  "weapons": [
-        \\    { "target": "U_MP18_Factory", "apply_to": "split", "dmg_h": 3.0, "rof": 1.5, "mag": 2.0, "rof_b": 0.8, "mag_b": 0.5, "recoil_b": 2.2 }
+        \\    { "target": "U_MP18_Factory", "apply_to": "split", "dmg_h": 3.0, "rof": 1.5, "mag": 2.0, "rof_b": 0.8, "mag_b": 0.5, "recoil_b": 2.2, "speed": 1.8, "speed_b": 0.7, "grav": 0.25, "grav_b": 1.5, "drag": 0.1, "drag_b": 2.0 }
+        \\  ],
+        \\  "mobility": [
+        \\    { "target": "U_MP18_Factory", "move_h": 1.25, "move_b": 0.85, "sprint_h": 1.4, "jump_h": 1.8 }
         \\  ],
         \\  "fields": [
         \\    { "target": "*", "root_obj": "BulletEntityData", "path": "Gravity", "op": "set", "value": 0 },
@@ -477,6 +672,20 @@ test "TuningConfig JSON validate -> renderCfg -> parseCfg roundtrip" {
     try std.testing.expectApproxEqAbs(@as(f32, 1.25), cfg.global[8], 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 0.75), cfg.global_bot_ebx[0], 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 1.8), cfg.global_bot_ebx[4], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.8), cfg.global_bot_ebx[6], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.4), cfg.global_bot_ebx[7], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 3.0), cfg.global_phase3[0], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), cfg.global_phase3[1], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.4), cfg.global_phase3[2], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.2), cfg.global_phase3[6], 0.0001);
+    try std.testing.expect(cfg.global_survival_bools[0]);
+    try std.testing.expect(!cfg.global_survival_bools[1]);
+    try std.testing.expect(cfg.global_survival_bools[2]);
+    try std.testing.expect(!cfg.global_survival_bools[3]);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), cfg.global_survival_floats[0], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0), cfg.global_survival_floats[1], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 3.5), cfg.global_survival_floats[2], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), cfg.global_survival_floats[3], 0.0001);
 
     const rendered = try cfg.renderCfg(arena);
     const reloaded = try parseCfg(arena, rendered);
@@ -484,6 +693,18 @@ test "TuningConfig JSON validate -> renderCfg -> parseCfg roundtrip" {
     try std.testing.expectEqual(protocol.TuningApplyTo.split, reloaded.global_weapon_apply_to);
     try std.testing.expectApproxEqAbs(@as(f32, 0.75), reloaded.global_bot_ebx[0], 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 1.8), reloaded.global_bot_ebx[4], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.8), reloaded.global_bot_ebx[6], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.4), reloaded.global_bot_ebx[7], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 3.0), reloaded.global_phase3[0], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.2), reloaded.global_phase3[6], 0.0001);
+    try std.testing.expect(reloaded.global_survival_bools[0]);
+    try std.testing.expect(!reloaded.global_survival_bools[1]);
+    try std.testing.expect(reloaded.global_survival_bools[2]);
+    try std.testing.expect(!reloaded.global_survival_bools[3]);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25), reloaded.global_survival_floats[0], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0), reloaded.global_survival_floats[1], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 3.5), reloaded.global_survival_floats[2], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), reloaded.global_survival_floats[3], 0.0001);
     try std.testing.expectEqual(@as(usize, 1), reloaded.weapons.len);
     try std.testing.expectEqualStrings("U_MP18_Factory", reloaded.weapons[0].target);
     try std.testing.expectEqual(protocol.TuningApplyTo.split, reloaded.weapons[0].apply_to);
@@ -491,16 +712,28 @@ test "TuningConfig JSON validate -> renderCfg -> parseCfg roundtrip" {
     try std.testing.expectApproxEqAbs(@as(f32, 0.8), reloaded.weapons[0].bot_ebx[0], 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), reloaded.weapons[0].bot_ebx[1], 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 2.2), reloaded.weapons[0].bot_ebx[4], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.7), reloaded.weapons[0].bot_ebx[6], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.5), reloaded.weapons[0].bot_ebx[7], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0), reloaded.weapons[0].bot_ebx[8], 0.0001);
+    try std.testing.expectEqual(@as(usize, 1), reloaded.mobility.len);
+    try std.testing.expectEqualStrings("U_MP18_Factory", reloaded.mobility[0].target);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.25), reloaded.mobility[0].values[0], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.85), reloaded.mobility[0].values[1], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.4), reloaded.mobility[0].values[2], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.8), reloaded.mobility[0].values[4], 0.0001);
 
     // Legacy 20-column format with bot_only copies primary EBX into bot_ebx automatically.
     const legacy = try parseCfg(
         arena,
-        "enabled=1\nweapon|U_MP18_Factory|bot_only|1|1|1|1|1|1|1|1|1.4|2|0.5|1|1|1|1|1|1\n",
+        "enabled=1\nweapon|U_MP18_Factory|bot_only|1|1|1|1|1|1|1|1|1.4|2|0.5|1|1|1|1.8|0.4|0.2\n",
     );
     try std.testing.expectEqual(@as(usize, 1), legacy.weapons.len);
     try std.testing.expectApproxEqAbs(@as(f32, 1.4), legacy.weapons[0].bot_ebx[0], 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 2.0), legacy.weapons[0].bot_ebx[1], 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), legacy.weapons[0].bot_ebx[2], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.8), legacy.weapons[0].bot_ebx[6], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.4), legacy.weapons[0].bot_ebx[7], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.2), legacy.weapons[0].bot_ebx[8], 0.0001);
     try std.testing.expectEqual(@as(usize, 2), reloaded.fields.len);
     try std.testing.expectEqual(protocol.TuningRoot.bullet_entity_data, reloaded.fields[0].root_obj);
     try std.testing.expectEqual(protocol.TuningFieldOp.set, reloaded.fields[0].op);
@@ -515,6 +748,17 @@ test "TuningConfig JSON validate -> renderCfg -> parseCfg roundtrip" {
     const re_json = try std.json.parseFromSliceLeaky(std.json.Value, arena, aw.written(), .{});
     try std.testing.expect(re_json == .object);
     try std.testing.expect(re_json.object.get("enabled").?.bool);
+    try std.testing.expectEqual(@as(usize, 1), re_json.object.get("mobility").?.array.items.len);
+    const re_glob = re_json.object.get("global").?.object;
+    try std.testing.expect(re_glob.get("god_mode_human").?.bool);
+    try std.testing.expect(re_glob.get("no_fall_damage_human").?.bool);
+    try std.testing.expectApproxEqAbs(@as(f64, 3.5), re_glob.get("max_health_human").?.float, 0.0001);
+
+    // Backward-compatibility: legacy cfg without survival keys loads safe defaults.
+    try std.testing.expect(!legacy.global_survival_bools[0]);
+    try std.testing.expect(!legacy.global_survival_bools[2]);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), legacy.global_survival_floats[0], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), legacy.global_survival_floats[2], 0.0001);
 }
 
 test "validateFromJson rejects invalid weapon target and field path" {

@@ -13,8 +13,8 @@
 //!   `+0x0A m_fieldOffset`, `+0x10 m_fieldTypePtr`
 
 const std = @import("std");
-const w = @import("../win32.zig");
-const mem = @import("../mem.zig");
+const w = @import("../../win32.zig");
+const mem = @import("../../mem.zig");
 const Addr = mem.Addr;
 
 pub const FbKind = enum(u5) {

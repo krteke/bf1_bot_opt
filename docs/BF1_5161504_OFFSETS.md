@@ -249,7 +249,7 @@
 | `Main::updateClient` | `host + 0x2f13b0` | 客户端主线程每帧更新入口（内部调 `Client::preFrameUpdate 0xb4b180` 与 `Client::update 0xb4d9d0` / `Client::renderFrame 0xb49cc0`）；汇聚点 **`0x2f14fe`** 为 5 字节 `call 0x31ac20`（`\xe8\x1d\x97\x02\x00`，`0x31ac20` 仅返回 `host + 0x347a488`），可直接用 `p1_call` 挂钩在主线程安全执行客户端定时同步 |
 | `ClientPlayer::getControllable()` | `host + 0xb7a250` | 解 `WeakPtr` `[rcx + 0x1d28]`（`*(Addr*)p - 8`）返回 `ClientControllableEntity*` / `ClientSoldierEntity*` |
 | `ClientSoldierEntity` | `ClassInfo 0x3e86240` | **`+0x698`** `ClientSoldierWeaponsComponent*`（由 `0x136362f` `getComponent` 编译器实证） |
-| `ClientSoldierWeaponsComponent` | vtable `0x2c72958`（`ClassInfo 0x3e88350`，ctor 设虚表于 `0x13ca02b`） | **`+0x8A8..+0x8B0`** `[begin, end]` 为 `ClientSoldierWeapon*` 指针数组（与服务端 `+0x7C0..+0x7C8` 镜像，由 `0x13cd550` 实证） |
+| `ClientSoldierWeaponsComponent` | vtable `0x2c72958`（`ClassInfo 0x3e88350`，ctor 设虚表于 `0x13ca02b`） | **`+0x8A8..+0x8B0`** `[begin, end]` 为 `ClientSoldierWeapon*` 指针数组（与服务端 `+0x7C0..+0x7C8` 镜像，由 `0x13cd550` 实证）；**`+0x900`** `m_predictedWeaponSwitching`（其 **`+0x08`** 为当前手持槽位索引 `u32 activeSlot`，由 `0x13cc5ed..0x13cc61b` 实证） |
 | `ClientSoldierWeapon` | vtable `0x2c72710`（`ClassInfo 0x3e88440`，ctor `0x13c9cd0`） | **`0x13c9d30`** 处 `rbx = ClientSoldierWeapon*`，`rsi = SoldierWeaponData*`（10 字节：`48 8d 05 d9 89 8a 01 48 89 03`）；`+0x30` `SoldierWeaponData*`；**`+0x4A48`** **`m_predictedFiring`**（`WeaponFiring*`）；**`+0x4A50`** **`m_correctedFiring`**（`WeaponFiring*`）；**`+0x4A38`** `ReplicatedFiring*`（其 `+0x1D8` 为 `GunSway*`，见 `0x1ae1be0`） |
 | `ClientWeaponFiring` | vtable `0x2dfc7d8`（ctor `0x1ad7770`，调用 `0x1ad7d10` 于 `0x1ad77b5`） | 内嵌 `WeaponFiring` 于 `+0x68` |
 
@@ -287,8 +287,104 @@
 
 ---
 
-## 5. 后续 Phase 3 待补逆向项清单
+## 5. Phase 3 实证偏移与 Hook 锚点（载具/战马受击、弹丸双端 Spawn、角色移动/跳跃物理）
 
-1. **`ServerVehicleHealthComponent`（或载具受击结算函数）RVA**（补齐步兵武器打载具、载具互打的伤害分流）。
-2. **`Server/ClientProjectile` Spawn Hook RVA**（Phase 3 按射手身份双端覆盖弹丸初速/重力/阻力，不克隆 `BulletEntityData`）。
-3. **`Server/ClientSoldierPhysicsComponent` 移速 / 冲刺倍率 / 跳跃初速计算点或 `SoldierPhysicsData` 绑定偏移**（Phase 3 角色级移速/跳高双端无锁分流）。
+> 以下所有 RVA、结构体偏移、虚表及校验字节均已通过 `bf1_no_drm.exe`（`5161504`）反汇编实证，且已核对 `dinput8_misaka.dll`（v0.5.1）**零冲突**。
+
+### 5.1 载具与战马受击伤害（`ServerVehicleHealthComponent` / `ServerHorseHealthComponent`）
+- **`ServerVehicleHealthComponent`**：`infoData = 0x3e2e180`，`ClassInfo = 0x3e2e400`，`GetType = 0xd31050`，虚表 **`0x2b46548`**，`vtable[34] (+0x110)` = **`0xd37440`**（`onDamage(rcx=healthComp, rdx=DamageResult*, r8=DamageInfo*)`）。
+  - 唯一子类 **`ServerBFVehicleHealthComponent`**：`infoData = 0x3eaa1e0`，`ClassInfo = 0x3eaa670`，`GetType = 0x15f17a0`，虚表 **`0x2cd77f8`**，`vtable[34]` = `0x15f4520`；其在函数尾部 **`0x15f4ace`** 直接 `call 0xd37440`（`0x15f4ace` 为全二进制唯一直接调用点），因此拦截 `0xd37440` 内部即可覆盖全部坦克/飞机/舰船/巨兽/固定炮。
+  - `0xd37440` 关键寄存器与逻辑：
+    - `0xd37522`: `movss xmm6, [r13+0x88]`（`r13 = DamageInfo*`，`xmm6 = amount`，正数=伤害，负数=维修）
+    - `0xd37541..0xd3755d`: 从 `[r13+0xb0]` 解 `WeakPtr<ServerPlayer>` 得 **`rdi = attacker ServerPlayer*`**
+    - `0xd37569..0xd375ad`: 护甲角度/内置团队载具伤害倍率计算并乘入 `xmm6`
+    - `r15 = ServerVehicleEntity*`（从 `[rcx+0x08] -> [rax]` 读取）
+  - **`a5_vehicle_dmg` 挂点**：RVA **`0xd375b4`**，长度 **`5`**，校验字节 **`\xe8\x27\xc4\xff\xff`**（原指令 `call 0xd339e0`，continuation **`0xd375b9`**）。此时 `xmm6` 为护甲计算后的伤害（仅 `> 0` 时缩放，不碰负数维修），`rdi = attacker ServerPlayer*`，`r13 = DamageInfo*`（`+0xb8` 为 `UnlockAsset*`），`r15 = ServerVehicleEntity*`；缩放 `xmm6` 后继续调用原 `0xd339e0`，后续血量钳位（`0xd375f1`）自动一致。
+- **`ServerHorseHealthComponent`**：`ClassInfo = 0x3eaa6c0`，`GetType = 0x15f1850`，虚表 **`0x2cd8758`**，`vtable[34]` = **`0x15f4af0`**（独立于 `0xd37440`）。
+  - `0x15f4c0a..0x15f4c1b`：`rcx = rsi`（`ServerHorseHealthComponent*`），`xmm1 = [rdi+0x88]`（`amount`），`xmm2 = xmm7`（当前血量），`r9 = r14`（`attacker ServerPlayer*`），`rdi = DamageInfo*`。
+  - **`a5_horse_dmg` 挂点**：RVA **`0x15f4c1b`**，长度 **`5`**，校验字节 **`\xe8\xb0\x0c\x00\x00`**（原指令 `call 0x15f58d0`，continuation **`0x15f4c20`**）。缩放 `xmm1`（仅 `> 0`）后调用原 `0x15f58d0`。
+
+### 5.2 弹丸双端 Spawn 与 `BulletEntityData` 弹道隔离（`ServerBulletEntity` / `ClientBulletEntity`）
+- **弹丸物理共享内核 `BulletPhysicsBase`**（ctor **`0x1ad6970`**，速度积分 **`0x1adad40`**）：
+  - `+0x10`：`BulletEntityData*`（`0x1adad40` 从 `[rcx+0x10]+0x140` 读 `Gravity`、从 `+0x144` 读 `Drag`；全二进制仅 3 处调用 `0x1adad40`：Server `0x1ac8418`，Client `0x1afa5c9` / `0x1afaa7c`）。
+- **`ServerBulletEntity`**：`infoData = 0x3f340b8`，`ClassInfo = 0x3f34770`，`size = 0x250`，虚表 **`0x2df9bc0`**（ctor `0x1ac0330`，工厂 `0x1ac3880`，update `0x1ac8090`）：
+  - `+0x30`：`BulletEntityData*`（`0x1ac8380` 从 `[r9+0x140]` 读 `Gravity` 计算位移 `0.5 * g * dt^2`）
+  - `+0x128`：`WeakPtr<ServerPlayer>`（`m_ownerPlayer`）
+  - `+0x1A0`：`UnlockAsset*`（`m_unlockAsset`）
+  - `+0x1C0`：`Vec4 m_velocity`
+  - `+0x1E0`：内嵌 `BulletPhysicsBase`（因此 **`+0x1F0`** 存另一份 `BulletEntityData*`）
+  - **统一发射入口 `ServerProjectileEntity::launch`**：RVA **`0x1ad3ae0`**（全游戏 11 处调用点汇总）。入口处 `rcx = rbx = ServerProjectileEntity*`，`rdx = rdi = ProjectileLaunchParams*`（`[rdx+0x00]` = `WeakPtr<ServerPlayer>`，`[rdx+0x08]` = `UnlockAsset*`）；函数内 `0x1ad3b04` 已解出 **`rsi = attacker ServerPlayer*`**，`0x1ad3b9b` 已写入 `[rbx+0x1a0] = UnlockAsset*`，`0x1ad3bd4` 已用原版 `[rbx+0x30]` 注册完 `MaxCount`（普通子弹 `MaxCount == 0` 跳过）。
+  - **`a5_server_proj_launch` 挂点**：RVA **`0x1ad3be6`**，长度 **`5`**，校验字节 **`\xe8\x25\x1a\x2b\xff`**（原指令 `call 0xd85610`，continuation **`0x1ad3beb`**）。此时 `rcx = rbx = ServerProjectileEntity*`，`rsi = owner ServerPlayer*`；校验 `*(Addr*)rcx == host + 0x2df9bc0` 后，可将 `[rcx+0x30]` 与 `[rcx+0x1f0]` 绑定至对应侧（真人/人机）的 `ShadowBulletData*`（`0x190` 字节浅拷贝、`m_refCnt = 0x10000000`、仅改 `+0x140 Gravity` / `+0x144 Drag`，保留原版 `ExplosionEntityData*` 等一切指针，运行期每帧飞行 **0 Hook / 0 ns 开销**）。
+- **`ClientBulletEntity`**：`infoData = 0x3f34eb0`，`ClassInfo = 0x3f353e0`，`size = 0x330`，虚表 **`0x2e001e0`**（ctor `0x1af1ae0`，工厂 `0x1af8470`，init `0x1b017d0`，updateSegment `0x1afa460` / `0x1afa9a0`）：
+  - `+0x30`：`BulletEntityData*`（`0x1afa527` / `0x1afa9c4` 读 `+0x140 Gravity`；`dtor/vtable[47] 0x1b04040` 仅读标量不 `Release`）
+  - `+0x130`：`Vec4 m_velocity`
+  - `+0x150`：内嵌 `BulletPhysicsBase`（因此 **`+0x160`** 存另一份 `BulletEntityData*`）
+  - `+0x2E0`：`WeakPtr<ClientPlayer>`（`m_ownerPlayer`：`p = *(Addr*)(bullet+0x2e0); player = *(Addr*)p - 8`；`ClientPlayer+0x1dd1 & 4` 为本地玩家标志，亦可直接比对主线程缓存的 `local_client_player`）
+  - `+0x320`：标志位（bit 2 = `0x04` 在 `0x1b01a61` 置位）
+  - **`a5_client_bullet_init` 挂点**：RVA **`0x1b01f82`**（位于 `ClientBulletEntity::init` `0x1b017d0` 尾部无条件汇聚点，此时 `+0x2e0`/`+0x320`/`+0x130` 均已就绪），长度 **`5`**，校验字节 **`\xe8\x09\x98\x06\xff`**（原指令 `call 0xb6b790`，continuation **`0x1b01f87`**）。`rcx = r14 = ClientBulletEntity*`；按 `owner` 区分真人/人机，绑定 `[rcx+0x30]` 与 `[rcx+0x160]` 至对应侧 `ShadowBulletData*`。
+- **初速 `InitialSpeed` 隔离**：位于 `FiringFunctionData + 0xA0`（`Vec3`），已由 Phase 2 `ShadowBundle.ffd` 完整覆盖，将 `speed` 纳入 `ShadowEbxMults` 后双端零额外开销隔离。
+
+### 5.3 角色移动速度 / 冲刺 / 跳跃高度（`CharacterPhysicsEntity` 双端统一）
+- **物理组件到 `CharacterPhysicsEntity*` 纯指针解链**（双端偏移完全一致，无需调函数）：
+  - **`ServerSoldierEntity + 0x80`** = `ServerSoldierPhysicsComponent*`（实证于 `0x13a2a85`）
+  - **`ClientSoldierEntity + 0x80`** = `ClientSoldierPhysicsComponent*`（实证于 `0x1b09239`）
+  - 由 `phys_comp` 解出 `CharacterPhysicsEntity*`（实证于 `0x140ea3940` → `0x140ebb170` + `0x140ebb120`）：
+    1. `handle = *(u32*)(*(Addr*)(phys_comp + 0x30))`
+    2. `mgr = *(Addr*)(phys_comp + 0x58)`
+    3. `world = *(Addr*)(*(Addr*)(mgr + 0x118) + ((handle >> 16) & 0xFF) * 8)`
+    4. `cpe = *(Addr*)(*(Addr*)(world + 0x130) + (handle & 0xFFFF) * 8)`
+- **`CharacterPhysicsEntity` 与 `CharacterPhysicsEntity::Input` 原生倍率字段**：
+  - `CharacterPhysicsEntity` 内置三个实例级浮点倍率（实证于 `0x140ec7d18..0x140ec7d3f`）：
+    - **`+0x168`** (`f32`)：`m_moveSpeedMultiplier` → 拷贝至 `Input + 0xE8`（`rbp + 0x58`），于 `CharacterState::computeMovement`（`0x140ede05d`）乘入最终移动速度向量
+    - **`+0x17C`** (`f32`)：`m_sprintSpeedMultiplier` → 拷贝至 `Input + 0xEC`（`rbp + 0x5C`），于 `CharacterState::getPoseSpeed`（`0x140ede826` / `0x140ede85e`）在冲刺时乘入 `PoseInfo.Velocity * PoseInfo.SprintMultiplier`
+    - **`+0x180`** (`f32`)：`m_jumpHeightMultiplier` → 拷贝至 `Input + 0xF0`（`rbp + 0x60`），于 `JumpState::update`（`0x140ee4c7a`）乘入 `JumpStateData.JumpHeight (+0x18)`
+- **双端统一挂点 `a5_char_physics_mult`**（覆盖 Server + Client，**同时保留原版刺刀冲锋/开镜减速/毒气/泥地倍率叠加**）：
+  - RVA **`0xec7d32`**，长度 **`13`**，校验字节 **`\xf3\x0f\x10\x83\x80\x01\x00\x00\xf3\x0f\x11\x45\x60`**（原指令 `movss xmm0, [rbx+0x180]; movss [rbp+0x60], xmm0`，continuation **`0xec7d3f`**）。
+  - 此时 `rbx = CharacterPhysicsEntity*`，且 `[rbp+0x58]` / `[rbp+0x5C]` / `[rbp+0x60]` 正好是连续的 `extern struct { move: f32, sprint: f32, jump: f32 }`！
+  - 跳板重放 13 字节原指令后调用 `applyMobilityMultipliers(rcx = rbx, rdx = rbp + 0x58)`：
+    - 入口单次原子检查 `active_mask & ActiveBit.MOBILITY`（关闭时 ~1 ns 直接返回）；
+    - 无锁查询双缓冲 RCU `MobilityMap`（键为 `CharacterPhysicsEntity*`），将三个浮点分别乘以对应士兵的 `(move, sprint, jump)` 倍率（由服务端 `sight.inventory` 与客户端 `syncLocalClientWeapons` 在低频边界写入，支持全局真人/人机分流 + 手持武器联动）。
+- **相关 EBX 结构参考**：
+  - `CharacterPhysicsData`（`infoData 0x3e5e4e0`，`size=0xa0`）：`+0x18 Poses`, `+0x20 States`, `+0x30 Sprint`
+  - `CharacterStatePoseInfo`（`infoData 0x3e5ec18`，`size=0x58`）：`+0x14 Velocity`, `+0x40 SprintMultiplier`, `+0x44 SpeedModifier`
+  - `JumpStateData`（`infoData 0x3e5ec88`，`size=0x20`）：`+0x18 JumpHeight`, `+0x1C JumpEffectSize`
+  - `CharacterStateTriggerEntityData`（`infoData 0x3e8fcf8`，`size=0xc0`）：`+0x98 MoveSpeedMultiplier`, `+0x9C SprintSpeedMultiplier`, `+0xA0 JumpHeightMultiplier`, `+0xA4 LookSpeedMultiplier`
+
+---
+
+## 6. 步兵生存、血量上限与撞墙/摔落伤害实证偏移（角色与生存模块）
+
+> 以下偏移均已通过 `bf1_no_drm.exe`（`5161504`）反汇编实证，**零新增 Hook**（全部复用现有 `a5_host_hit` `0x1585694` + 现有低频双端同步边界 `sight.inventory` / `syncLocalClientWeapons`）。
+
+### 6.1 服务端与客户端步兵血量组件（`ServerSoldierHealthComponent` / `BFClientSoldierHealthComponent`）
+- **`ServerSoldierHealthComponent`**（`ServerSoldierEntity + 0x210`，虚表 **`0x2cc65b0`**）：
+  - **`+0x20`** (`f32`)：`m_health`（`vt[30] (+0x0f0) = 0xecde60`：`movss xmm0, [rcx+0x20]; ret`）
+  - **`+0x24`** (`f32`)：`m_maxHealth`（`vt[31] (+0x0f8) = 0xe4d5a0`：`movss xmm0, [rcx+0x24]; ret`）
+  - **`vt[32] (+0x100) = 0x1580ea0`**：`setHealth(rcx=healthComp, xmm1=newHealth)` —— 内部调用 `0x138acb0` 写 `[rbx+0x20]`、递增网络同步脏计数 **`WORD PTR [rbx+0x80f0]`**（`0x1580ee5`），并调 `healthModule->vt[+0xf8]`（`0x1587920`）触发状态与幽灵复制更新。
+  - **`vt[33] (+0x108) = 0x1580f10`**：`setMaxHealth(rcx=healthComp, xmm1=newMaxHealth)` —— 写 `[rcx+0x24] = xmm1` 后尾跳 `vt[32] setHealth`。
+  - **`+0x7cb8`**：`ServerSoldierHealthModule*`（虚表 **`0x2cc5a38`**）：
+    - `vt[+0x08] = 0x157f9d0` → `getHealth()`
+    - `vt[+0x10] = 0x158f910` → `setHealth()`
+    - **`vt[+0x18] = 0x1583450`** → `0x138c760` → `healthComp->vt[+0xf8]`（**动态读取 `[healthComp + 0x24]`**；治疗与回血结算函数 `0x17430c0` 在 `0x1743167` 调用 `vt[+0x18]` 作为回血上限，因此修改 `[healthComp + 0x24]` 后自然回血与医疗箱/医疗包自动回满至新上限！）
+    - `vt[+0xe0] = 0x1585a20` → `0x1586a10`（伤害应用主逻辑）：
+      - `0x1586a79`：检测 `DamageInfo + 0xA4` 的 **`bit 0x08`**（`bypassInvincibility`，如菜单“重新部署/自杀”与出界处决）；
+      - `0x1586a87`：检测引擎原生无敌标志 `ServerSoldierEntity + 0x26C`（`m_invincible`），置位时将伤害 `xmm6` 清零为 `0.0`；
+      - `0x1586ab1`：读取 `[DamageInfo + 0x88]` 作为伤害值，传入 `0x1745880` → `0x17430c0` 执行 `newHealth = curHealth - scaledDamage`。当 `amount == 0.0` 时，`newHealth == curHealth`，`0x1586bc4` 直接跳过掉血、受击反馈与死亡判定。
+- **`BFClientSoldierHealthComponent`**（`ClassInfo = 0x3ec9190`，父类 `ClientSoldierHealthComponent ClassInfo = 0x3e89230`，虚表 **`0x2d29f20`**）：
+  - 与服务端共享相同的 `getHealth` / `getMaxHealth` 实现：**`+0x20` = `m_health`**，**`+0x24` = `m_maxHealth`**（`vt[30] = 0xecde60`、`vt[31] = 0xe4d5a0`）。
+  - 服务端网络幽灵打包函数 `0x15964c0` 仅同步 `getHealth()`（`+0x20`），不同步 `m_maxHealth`（`+0x24`）；客户端可通过遍历 `ClientSoldierEntity + 0x38` 组件表（`count = *(u8*)(tbl+0x8)`，表项从 `tbl+0x10` 起步长 `0x20`，组件指针在 `entry+0x10`，校验 `*(Addr*)comp == host + 0x2d29f20`，见 `0xb14450`）安全定位本地士兵的 `BFClientSoldierHealthComponent*` 并同步更新 `+0x24`，使客户端 HUD 血条比例与真实血量上限一致。
+- **相关 EBX 结构**：
+  - `CharacterHealthComponentData`（`infoData 0x3e48118`，`size=0x80`）：`+0x70 MaxHealth` (`f32`)，`+0x74 TimeForCorpse` (`f32`)
+  - `BFSoldierHealthComponentData`（`infoData 0x3ef2ef0`，`size=0xc0`）：`+0xb0 DamageMultiplier` (`f32`)，`+0xbc SpawnProtectionEnabled` (`bool`)
+  - `SoldierEntityData`（`infoData 0x3e8ee50`，`size=0x190`）：`+0x140 HealthModule`（`VeniceSoldierHealthModuleData*`），`+0x158 CollisionInfo`（`CollisionData*`：`+0x10 DamageAtVerticalVelocity`, `+0x18 DamageAtHorizVelocity`），`+0x16c FallDamageThreshold` (`f32`)
+
+### 6.2 撞墙 / 摔落伤害与 `DamageGiverInfo` 伤害来源鉴别
+- **全量伤害汇聚链路**：所有步兵伤害（枪弹、爆炸、燃烧、毒气、近战、载具碾压，以及**物理碰撞/撞墙/高处摔落**）最终均调用 `0xea0470` → `0xea03e0` → `vt[29] (+0xe8) = 0xdd6df0` → **`vt[34] (+0x110) = 0x1585580`**（`ServerSoldierHealthComponent::onDamage`），经过现有 **`a5_host_hit` (`0x1585694`)** Hook。
+- **撞墙 / 摔落伤害构造入口**：`0x138cbde` 调用 **`0x13883f0`**（`ServerSoldierPhysicsComponent::prepareCollisionDamageInfo`）填充 `ServerDamageInfo`：
+  - 调用 **`0xd3e050(dmgGiverInfo, 4)`** 写入 **`*(u32*)(DamageGiverInfo + 0x60) = 4`**（物理碰撞/摔落伤害原因码；参考其它调用点：`1` = 武器/弹丸、`3` = 爆炸/载具、`4` = 物理碰撞/摔落、`5` = 血量组件内部持续扣血如淹水/流血、`7` = `0x1396806` 环境状态扣血）。
+  - `DamageInfo + 0xA4` 清零（不置 `bit 0x08`），`DamageInfo + 0xB8`（`UnlockAsset*`）为 `0`。
+  - **区分“撞墙/摔落”与“敌方载具碾压”**：
+    - 撞击静态墙体/地面时 `attacker == 0`；跳伞/坠落/布娃娃状态（`0x1388438` 位掩码 `0xb4`）时 `attacker == victim_player`（`[r13+0x288]`）；
+    - 被敌方载具高速撞击碾压时（`0x1388455..0x1388491`），`attacker` 为敌方驾驶员 `ServerPlayer*`（`attacker != 0 && attacker != victim_player`）。
+    - 因此判定条件 **`dmg_reason == 4 && (attacker == 0 || attacker == victim_player)`** 可精准仅屏蔽高速撞墙与高处摔落伤害，**不误伤敌方载具碾压**！
+- **独立服 `rules.t5Damage` 历史跳过点（需同步修正）**：原 `rules.zig:561-565` 在 `state.alpha_server` 分支存在 `if ((incoming and outgoing) or (!outgoing and priority.t5Owned(attacker) < 0)) return hit;`，会直接跳过 `attacker == 0` 或 `attacker == victim` 的撞墙/摔落/自伤事件；接入角色生存热改时需对所有合法步兵受击者（真人与人机）执行生存规则，同时保留 `(flags_a4 & 0x08) != 0` 的菜单重新部署/自杀放行。

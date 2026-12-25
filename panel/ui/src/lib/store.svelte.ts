@@ -1,7 +1,10 @@
 import { api } from './api';
 import {
+  countModifiedMobilityChannels,
+  createDefaultMobilityRule,
   createDefaultWeaponRule,
   isNearOne,
+  type MobilityChannelKey,
   type SpecialReflectField,
 } from './weaponProfiles';
 import type {
@@ -69,6 +72,7 @@ const VALID_PAGES: readonly PageId[] = [
   'overview',
   'rules',
   'bans',
+  'character',
   'tuning',
   'telemetry',
   'backups',
@@ -274,6 +278,27 @@ class PanelStore {
     this.configDiffs.length + (this.namesDirty ? 1 : 0) + (this.tuningDirty ? 1 : 0),
   );
 
+  characterActiveCount = $derived.by((): number => {
+    const g = this.tuningDraft?.global;
+    if (!g) return 0;
+    let n = 0;
+    if (g.god_mode_human) n++;
+    if (g.god_mode_bot) n++;
+    if (g.no_fall_damage_human) n++;
+    if (g.no_fall_damage_bot) n++;
+    if (!isNearOne(g.damage_taken_human ?? 1)) n++;
+    if (!isNearOne(g.damage_taken_bot ?? 1)) n++;
+    if (!isNearOne(g.max_health_human ?? 1)) n++;
+    if (!isNearOne(g.max_health_bot ?? 1)) n++;
+    if (!isNearOne(g.move_speed_human ?? 1)) n++;
+    if (!isNearOne(g.move_speed_bot ?? 1)) n++;
+    if (!isNearOne(g.sprint_speed_human ?? 1)) n++;
+    if (!isNearOne(g.sprint_speed_bot ?? 1)) n++;
+    if (!isNearOne(g.jump_height_human ?? 1)) n++;
+    if (!isNearOne(g.jump_height_bot ?? 1)) n++;
+    return n;
+  });
+
   // ---- Toasts & Confirmations ----
 
   notify(message: string, kind: 'info' | 'ok' | 'err' = 'ok'): void {
@@ -389,8 +414,9 @@ class PanelStore {
     this.configDraft = deepClone(state.config);
     if (!opts?.keepTuningDraft) {
       this.tuningDraft = deepClone(
-        state.tuning || { enabled: false, global: {} as TuningConfig['global'], weapons: [], fields: [] },
+        state.tuning || { enabled: false, global: {} as TuningConfig['global'], weapons: [], fields: [], mobility: [] },
       );
+      if (!this.tuningDraft.mobility) this.tuningDraft.mobility = [];
       if (this.tuningDraft.weapons.length > 0) {
         const matched = this.tuningDraft.weapons.find((w) =>
           this.targetsAlias(w.target, this.selectedTuningTarget || ''),
@@ -410,8 +436,9 @@ class PanelStore {
     this.lastKnownMtime = state.config_mtime || 0;
     if (replaceTuningDraft) {
       this.tuningDraft = deepClone(
-        state.tuning || { enabled: false, global: {} as TuningConfig['global'], weapons: [], fields: [] },
+        state.tuning || { enabled: false, global: {} as TuningConfig['global'], weapons: [], fields: [], mobility: [] },
       );
+      if (!this.tuningDraft.mobility) this.tuningDraft.mobility = [];
       if (this.tuningDraft.weapons.length > 0) {
         const matched = this.tuningDraft.weapons.find((w) =>
           this.targetsAlias(w.target, this.selectedTuningTarget || ''),
@@ -564,8 +591,9 @@ class PanelStore {
       }
       if (sentTuningSnap !== null && JSON.stringify(this.tuningDraft) === sentTuningSnap) {
         this.tuningDraft = deepClone(
-          res.state.tuning || { enabled: false, global: {} as TuningConfig['global'], weapons: [], fields: [] },
+          res.state.tuning || { enabled: false, global: {} as TuningConfig['global'], weapons: [], fields: [], mobility: [] },
         );
+        if (!this.tuningDraft.mobility) this.tuningDraft.mobility = [];
         if (this.tuningDraft.weapons.length > 0) {
           const matched = this.tuningDraft.weapons.find((w) =>
             this.targetsAlias(w.target, this.selectedTuningTarget || ''),
@@ -660,13 +688,46 @@ class PanelStore {
     this.tuningDraft.weapons = this.tuningDraft.weapons.filter(
       (w) => w.target.toLowerCase() !== low,
     );
-    // Also clean up dedicated reflection fields targeting this exact weapon so deletion restores 100% stock values
+    // Also clean up dedicated reflection fields and mobility linkage rules targeting this exact weapon
     this.tuningDraft.fields = this.tuningDraft.fields.filter(
       (f) => f.target.toLowerCase() !== low,
+    );
+    this.tuningDraft.mobility = (this.tuningDraft.mobility ?? []).filter(
+      (m) => m.target.toLowerCase() !== low,
     );
     if ((this.selectedTuningTarget || '').toLowerCase() === low) {
       this.selectedTuningTarget = this.tuningDraft.weapons[0]?.target ?? null;
     }
+  }
+
+  setWeaponMobilityChannel(target: string, key: MobilityChannelKey, val: number, mirrorKey?: MobilityChannelKey): void {
+    if (!this.tuningDraft) return;
+    if (!this.tuningDraft.mobility) this.tuningDraft.mobility = [];
+    const low = target.toLowerCase();
+    let idx = this.tuningDraft.mobility.findIndex((m) => m.target.toLowerCase() === low);
+    if (idx < 0) {
+      if (isNearOne(val)) return;
+      if (this.tuningDraft.mobility.length >= 64) {
+        this.notify('移速联动规则已达上限 (64 条)', 'err');
+        return;
+      }
+      this.tuningDraft.mobility.push(createDefaultMobilityRule(target));
+      idx = this.tuningDraft.mobility.length - 1;
+    }
+    const rule = this.tuningDraft.mobility[idx];
+    rule[key] = val;
+    if (mirrorKey) rule[mirrorKey] = val;
+    if (countModifiedMobilityChannels(rule) === 0) {
+      this.tuningDraft.mobility.splice(idx, 1);
+    } else if (!isNearOne(val)) {
+      this.ensureTuningEnabled();
+    }
+  }
+
+  clearWeaponMobility(target: string): void {
+    if (!this.tuningDraft?.mobility) return;
+    const low = target.toLowerCase();
+    this.tuningDraft.mobility = this.tuningDraft.mobility.filter((m) => m.target.toLowerCase() !== low);
   }
 
   setManagedSpecialField(target: string, spec: SpecialReflectField, val: number | null): void {

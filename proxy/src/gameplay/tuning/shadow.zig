@@ -30,20 +30,22 @@
 
 const std = @import("std");
 const protocol = @import("protocol");
-const w = @import("../win32.zig");
-const mem = @import("../mem.zig");
-const reflect = @import("tuning_reflect.zig");
+const w = @import("../../win32.zig");
+const mem = @import("../../mem.zig");
+const reflect = @import("reflect.zig");
 const Addr = mem.Addr;
 
 pub const WF_VTABLE_RVA: Addr = 0x2dfbcc8;
 pub const GUNSWAY_VTABLE_RVA: Addr = 0x2c7c878;
 
 pub const MAX_SHADOW_ENTRIES: usize = 96;
+pub const MAX_BULLET_SHADOW_ENTRIES: usize = 96;
 pub const MAX_BINDINGS: usize = 512;
 
 pub const WFD_BUF_SIZE: usize = 0x80; // stock WeaponFiringData = 0x60
 pub const FFD_BUF_SIZE: usize = 0x300; // stock FiringFunctionData = 0x2C0
 pub const SWAY_BUF_SIZE: usize = 0x440; // stock GunSwayData = 0x3F0
+pub const BULLET_BUF_SIZE: usize = 0x200; // stock BulletEntityData = 0x190
 pub const MAX_RELOAD_ELEMS: usize = 16; // ReloadInfo stride 0x30
 pub const MAX_DISP_ELEMS: usize = 64; // GunSwayDispersionData stride 0x18
 pub const MAX_REC_ELEMS: usize = 32; // GunSwayRecoilData stride 0x18
@@ -147,6 +149,51 @@ pub const ShadowEntry = struct {
     bot_slot: u16 = NONE_SLOT,
 
     pub const NONE_SLOT: u16 = std.math.maxInt(u16);
+};
+
+/// Phase 3 isolated `BulletEntityData` clone for per-side `Gravity (+0x140)` / `Drag (+0x144)`
+/// bound once per bullet instance at spawn/init (never mutates network-ghosted `FiringFunctionData+0xE0`).
+pub const ShadowBulletBundle = extern struct {
+    data: [BULLET_BUF_SIZE]u8 align(16) = @splat(0),
+    size: u16 = 0,
+    flags: u16 = 0,
+    _pad: [12]u8 = @splat(0),
+
+    pub const FLAG_ACTIVE: u16 = 1 << 0;
+
+    pub inline fn isActive(self: *const ShadowBulletBundle) bool {
+        return (self.flags & FLAG_ACTIVE) != 0;
+    }
+
+    pub inline fn dataAddr(self: *const ShadowBulletBundle) Addr {
+        return @intFromPtr(&self.data[0]);
+    }
+
+    /// Stamps sentinel `m_refCnt` and writes scaled `Gravity (+0x140)` & `Drag (+0x144)`.
+    pub fn applyBallistics(
+        self: *ShadowBulletBundle,
+        orig_grav: f32,
+        orig_drag: f32,
+        grav_mult: f32,
+        drag_mult: f32,
+    ) void {
+        std.mem.writeInt(u32, self.data[0x08..0x0C], SHADOW_SENTINEL_REFCNT, .little);
+        if (std.math.isFinite(orig_grav) and std.math.isFinite(grav_mult)) {
+            const g = orig_grav * grav_mult;
+            if (std.math.isFinite(g)) @memcpy(self.data[0x140..0x144], std.mem.asBytes(&g));
+        }
+        if (std.math.isFinite(orig_drag) and std.math.isFinite(drag_mult)) {
+            const d = orig_drag * drag_mult;
+            if (std.math.isFinite(d)) @memcpy(self.data[0x144..0x148], std.mem.asBytes(&d));
+        }
+    }
+};
+
+pub const ShadowBulletEntry = struct {
+    orig_proj: Addr = 0,
+    owner_key: Addr = 0,
+    human_slot: u16 = ShadowEntry.NONE_SLOT,
+    bot_slot: u16 = ShadowEntry.NONE_SLOT,
 };
 
 pub const WeaponBinding = struct {
@@ -255,6 +302,143 @@ var binding_count: usize = 0;
 
 // Scratch buffer kept in lazy VirtualAlloc (1 bundle, never on stack).
 var scratch_bundle: ?*ShadowBundle = null;
+
+// Phase 3 VirtualAlloc pool for cloned BulletEntityData (never VirtualFree'd across map resets).
+const BULLET_POOL_CAPACITY: usize = MAX_BULLET_SHADOW_ENTRIES * 2;
+const BULLET_POOL_BYTES: usize = BULLET_POOL_CAPACITY * @sizeOf(ShadowBulletBundle);
+
+var bullet_pool_base: ?[*]ShadowBulletBundle = null;
+var bullet_pool_used: usize = 0;
+var bullet_entries: [MAX_BULLET_SHADOW_ENTRIES]ShadowBulletEntry = @splat(.{});
+var bullet_entry_count: usize = 0;
+var scratch_bullet: ?*ShadowBulletBundle = null;
+
+fn ensureBulletPool() bool {
+    if (bullet_pool_base != null and scratch_bullet != null) return true;
+    const total = BULLET_POOL_BYTES + @sizeOf(ShadowBulletBundle);
+    const raw = w.VirtualAlloc(null, total, w.MEM_RESERVE | w.MEM_COMMIT, w.PAGE_READWRITE) orelse return false;
+    const base_ptr: [*]ShadowBulletBundle = @ptrCast(@alignCast(raw));
+    bullet_pool_base = base_ptr;
+    scratch_bullet = &base_ptr[BULLET_POOL_CAPACITY];
+    bullet_pool_used = 0;
+    return true;
+}
+
+pub fn activeShadowBulletCount() u32 {
+    var n: u32 = 0;
+    for (bullet_entries[0..bullet_entry_count]) |*e| {
+        if (e.human_slot != ShadowEntry.NONE_SLOT) n += 1;
+        if (e.bot_slot != ShadowEntry.NONE_SLOT) n += 1;
+    }
+    return n;
+}
+
+pub fn isKnownShadowBullet(addr: Addr) bool {
+    const base = bullet_pool_base orelse return false;
+    const start = @intFromPtr(base);
+    return addr >= start and addr < start + BULLET_POOL_BYTES;
+}
+
+fn findBulletEntry(orig_proj: Addr, owner_key: Addr) ?*ShadowBulletEntry {
+    if (orig_proj == 0) return null;
+    for (bullet_entries[0..bullet_entry_count]) |*e| {
+        if (e.orig_proj == orig_proj and e.owner_key == owner_key) return e;
+    }
+    return null;
+}
+
+fn getOrCreateBulletEntry(orig_proj: Addr, owner_key: Addr) ?*ShadowBulletEntry {
+    if (orig_proj == 0) return null;
+    if (findBulletEntry(orig_proj, owner_key)) |e| return e;
+    if (bullet_entry_count >= MAX_BULLET_SHADOW_ENTRIES) return null;
+    const e = &bullet_entries[bullet_entry_count];
+    e.* = .{ .orig_proj = orig_proj, .owner_key = owner_key };
+    bullet_entry_count += 1;
+    return e;
+}
+
+fn allocOrGetBulletSlot(slot_ref: *u16) ?*ShadowBulletBundle {
+    if (!ensureBulletPool()) return null;
+    const base = bullet_pool_base.?;
+    if (slot_ref.* != ShadowEntry.NONE_SLOT and slot_ref.* < BULLET_POOL_CAPACITY) {
+        return &base[slot_ref.*];
+    }
+    if (bullet_pool_used >= BULLET_POOL_CAPACITY) return null;
+    const idx = bullet_pool_used;
+    bullet_pool_used += 1;
+    slot_ref.* = @intCast(idx);
+    base[idx] = .{};
+    return &base[idx];
+}
+
+/// Clones `orig_proj` (`BulletEntityData`) into the persistent pool for one side (`is_human`),
+/// preserving any live non-gravity/drag field rules while scaling `Gravity (+0x140)` and
+/// `Drag (+0x144)` cleanly from their original vanilla values.
+pub fn populateShadowBullet(
+    orig_proj: Addr,
+    owner_key: Addr,
+    grav_mult: f32,
+    drag_mult: f32,
+    is_human: bool,
+) ?Addr {
+    if (orig_proj == 0 or isKnownShadowBullet(orig_proj)) return null;
+    if (!ensureBulletPool()) return null;
+
+    const proj_sz = reflect.getObjectTotalSize(orig_proj) orelse 0x190;
+    if (proj_sz < 0x148 or proj_sz > BULLET_BUF_SIZE) return null;
+
+    const orig_grav = reflect.readOrigFloatAddr(orig_proj + 0x140) orelse return null;
+    const orig_drag = reflect.readOrigFloatAddr(orig_proj + 0x144) orelse return null;
+
+    const entry = getOrCreateBulletEntry(orig_proj, owner_key) orelse return null;
+    const slot_ref = if (is_human) &entry.human_slot else &entry.bot_slot;
+    const dst = allocOrGetBulletSlot(slot_ref) orelse return null;
+    const tmp = scratch_bullet.?;
+    tmp.* = .{};
+
+    if (!mem.spotRead(orig_proj, tmp.data[0..proj_sz])) return null;
+    tmp.size = proj_sz;
+    tmp.flags = ShadowBulletBundle.FLAG_ACTIVE;
+    tmp.applyBallistics(orig_grav, orig_drag, grav_mult, drag_mult);
+
+    @memcpy(dst.data[0..proj_sz], tmp.data[0..proj_sz]);
+    dst.size = tmp.size;
+    dst.flags = tmp.flags;
+    return dst.dataAddr();
+}
+
+pub fn deactivateShadowBulletSide(orig_proj: Addr, owner_key: Addr, is_human: bool) void {
+    const e = findBulletEntry(orig_proj, owner_key) orelse return;
+    const slot_ref = if (is_human) &e.human_slot else &e.bot_slot;
+    if (slot_ref.* != ShadowEntry.NONE_SLOT and bullet_pool_base != null) {
+        bullet_pool_base.?[slot_ref.*].flags &= ~ShadowBulletBundle.FLAG_ACTIVE;
+    }
+    slot_ref.* = ShadowEntry.NONE_SLOT;
+}
+
+pub fn deactivateAllBulletShadows() void {
+    if (bullet_pool_base) |base| {
+        for (bullet_entries[0..bullet_entry_count]) |*e| {
+            if (e.human_slot != ShadowEntry.NONE_SLOT and e.human_slot < BULLET_POOL_CAPACITY) {
+                base[e.human_slot].flags &= ~ShadowBulletBundle.FLAG_ACTIVE;
+            }
+            if (e.bot_slot != ShadowEntry.NONE_SLOT and e.bot_slot < BULLET_POOL_CAPACITY) {
+                base[e.bot_slot].flags &= ~ShadowBulletBundle.FLAG_ACTIVE;
+            }
+        }
+    }
+    bullet_entry_count = 0;
+}
+
+pub fn resolveShadowBullet(orig_proj: Addr, owner_key: Addr, is_human: bool) Addr {
+    const e = findBulletEntry(orig_proj, owner_key) orelse return 0;
+    const slot = if (is_human) e.human_slot else e.bot_slot;
+    if (slot != ShadowEntry.NONE_SLOT and bullet_pool_base != null) {
+        const b = &bullet_pool_base.?[slot];
+        if (b.isActive()) return b.dataAddr();
+    }
+    return 0;
+}
 
 fn ensurePool() bool {
     if (pool_base != null and scratch_bundle != null) return true;
@@ -757,7 +941,9 @@ pub fn restoreAllBindings(host: Addr, tuning_ver: i32) u32 {
 /// any engine teardown thread still holds a transient pointer, and reuses slots on the next map).
 pub fn resetWorld() void {
     deactivateAllShadows();
+    deactivateAllBulletShadows();
     pool_used = 0;
+    bullet_pool_used = 0;
     binding_count = 0;
     bindings = @splat(.{});
 }
@@ -826,4 +1012,22 @@ test "computeScaledAmmo handles expansion, partial mag, +1 chamber, shrink, no-o
     try std.testing.expect(inf.changed);
     try std.testing.expectEqual(@as(i32, 40), inf.loaded);
     try std.testing.expectEqual(@as(i32, -1), inf.reserve);
+}
+
+test "ShadowBulletBundle stamps sentinel refcnt and scales gravity/drag cleanly" {
+    var b: ShadowBulletBundle = .{};
+    b.size = 0x190;
+    b.flags = ShadowBulletBundle.FLAG_ACTIVE;
+    const expl_ptr: Addr = 0x7ff0_1234_5678;
+    std.mem.writeInt(Addr, b.data[0xB8..0xC0], expl_ptr, .little);
+    b.applyBallistics(-9.81, 0.0025, 0.25, 2.0);
+
+    try std.testing.expectEqual(SHADOW_SENTINEL_REFCNT, std.mem.readInt(u32, b.data[0x08..0x0C], .little));
+    try std.testing.expectEqual(expl_ptr, std.mem.readInt(Addr, b.data[0xB8..0xC0], .little));
+    var g: f32 = 0;
+    var d: f32 = 0;
+    @memcpy(std.mem.asBytes(&g), b.data[0x140..0x144]);
+    @memcpy(std.mem.asBytes(&d), b.data[0x144..0x148]);
+    try std.testing.expectApproxEqAbs(@as(f32, -9.81 * 0.25), g, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.005), d, 0.00001);
 }

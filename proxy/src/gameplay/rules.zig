@@ -552,16 +552,21 @@ fn t5BotVictim(body: Addr) bool {
 pub fn t5Damage(hit: [*]const u8, local: *[0xD0]u8, attacker: Addr, body: Addr) [*]const u8 {
     t5_pending_hit.frame = null;
     const tuning_dmg = tuning.isDamageActive();
-    if (!t5_events and !tuning_dmg and !@atomicLoad(bool, &t5_damage_changed, .monotonic)) return hit;
+    const tuning_surv = tuning.isSurvivalActive();
+    if (!t5_events and !tuning_dmg and !tuning_surv and !@atomicLoad(bool, &t5_damage_changed, .monotonic)) return hit;
     if (!priority.t5Active() or body == 0) return hit;
     _ = @atomicRmw(i32, &t5_hit_calls, .Add, 1, .monotonic);
 
     var incoming = false;
     var outgoing = false;
+    var legacy_skip = false;
     if (state.alpha_server) {
         incoming = priority.t5IsHuman(0, body);
         outgoing = attacker != 0 and priority.t5IsHuman(attacker, 0);
-        if ((incoming and outgoing) or (!outgoing and priority.t5Owned(attacker) < 0)) return hit;
+        if ((incoming and outgoing) or (!outgoing and priority.t5Owned(attacker) < 0)) {
+            if (!tuning_surv) return hit;
+            legacy_skip = true;
+        }
     } else {
         const player = priority.t5_human;
         const id = mem.spotPtr(mem.repair_mod + mod_layout.active.data_local_id);
@@ -570,7 +575,7 @@ pub fn t5Damage(hit: [*]const u8, local: *[0xD0]u8, attacker: Addr, body: Addr) 
         outgoing = !incoming and (attacker == player or (attacker != 0 and mem.spotPtr(attacker + 0x38) == id));
     }
 
-    if (!t5_events and !tuning_dmg and !incoming and !outgoing and
+    if (!t5_events and !tuning_dmg and !tuning_surv and !incoming and !outgoing and
         @atomicLoad(u32, &t5_scale[2], .monotonic) == 10000 and
         @atomicLoad(u32, &t5_scale[3], .monotonic) == 10000) return hit;
 
@@ -580,10 +585,15 @@ pub fn t5Damage(hit: [*]const u8, local: *[0xD0]u8, attacker: Addr, body: Addr) 
     }
 
     const role: u32 = if (incoming) 1 else if (outgoing) 0 else if (priority.t5Owned(attacker) >= 0) 2 else 3;
-    if (t5_events) _ = @atomicRmw(i32, &t5_counts[role], .Add, 1, .monotonic);
-    const factor = @atomicLoad(u32, &t5_scale[role], .monotonic);
-    const extra_mult: f32 = if (tuning_dmg) tuning.damageMult(hit, attacker, outgoing) else 1.0;
-    const total_scale: f32 = (@as(f32, @floatFromInt(factor)) / 10000.0) * extra_mult;
+    if (!legacy_skip and t5_events) _ = @atomicRmw(i32, &t5_counts[role], .Add, 1, .monotonic);
+    const legacy_mult: f32 = if (legacy_skip)
+        1.0
+    else
+        @as(f32, @floatFromInt(@atomicLoad(u32, &t5_scale[role], .monotonic))) / 10000.0;
+    const valid_wep_attacker = !legacy_skip and attacker != 0 and (outgoing or priority.t5Owned(attacker) >= 0);
+    const extra_mult: f32 = if (tuning_dmg and valid_wep_attacker) tuning.damageMult(hit, attacker, outgoing) else 1.0;
+    const surv_mult: f32 = if (tuning_surv) tuning.survivalDamageMult(hit, attacker, body, incoming) else 1.0;
+    const total_scale: f32 = if (surv_mult == 0.0) 0.0 else legacy_mult * extra_mult * surv_mult;
     if (@abs(total_scale - 1.0) < 1e-4) return hit;
 
     const amount = mem.spotReadStruct(f32, @intFromPtr(hit) + 0x88) orelse {
@@ -596,7 +606,7 @@ pub fn t5Damage(hit: [*]const u8, local: *[0xD0]u8, attacker: Addr, body: Addr) 
     }
 
     const result = state.scaledHitCopy(hit, local, total_scale);
-    if (role < 3 and result == @as([*]const u8, local)) {
+    if (!legacy_skip and role < 3 and result == @as([*]const u8, local)) {
         var pair: [2]f32 = .{ amount, 0 };
         @memcpy(std.mem.asBytes(&pair[1]), result[0x88 .. 0x88 + 4]);
         if (pair[0] != pair[1]) {

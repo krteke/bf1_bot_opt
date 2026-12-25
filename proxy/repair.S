@@ -272,3 +272,72 @@ begin p1_call
     call [rip+r2_p1_call_slots]
     jmp [rip+r2_p1_call_slots+8]
 slots p1_call,2
+
+/* Phase 3: ServerVehicleHealthComponent::onDamage (0xd375b4, len=5, call 0xd339e0).
+   RDI = attacker ServerPlayer*, R13 = DamageInfo*, R15 = ServerVehicleEntity*,
+   XMM6 = post-armor damage (f32, >0 damage / <0 repair). */
+begin a5_vehicle_dmg
+    save
+    mov rcx,rdi
+    mov rdx,r13
+    mov r8,r15
+    movaps xmm3,xmm6
+    call [rip+r2_a5_vehicle_dmg_slots]
+    movaps xmm6,xmm0
+    restore
+    call [rip+r2_a5_vehicle_dmg_slots+8]
+    jmp [rip+r2_a5_vehicle_dmg_slots+16]
+slots a5_vehicle_dmg,3
+
+/* Phase 3: ServerHorseHealthComponent::onDamage (0x15f4c1b, len=5, call 0x15f58d0).
+   R9 = attacker ServerPlayer*, RDI = DamageInfo*, RSI = ServerHorseHealthComponent*,
+   XMM1 = amount (f32). Overwrites saved XMM1 at [rsp+0x30] before restore. */
+begin a5_horse_dmg
+    save
+    mov rcx,r9
+    mov rdx,rdi
+    mov r8,rsi
+    movaps xmm3,xmm1
+    call [rip+r2_a5_horse_dmg_slots]
+    movaps [rsp+0x30],xmm0
+    restore
+    call [rip+r2_a5_horse_dmg_slots+8]
+    jmp [rip+r2_a5_horse_dmg_slots+16]
+slots a5_horse_dmg,3
+
+/* Phase 3: ServerProjectileEntity::launch (0x1ad3be6, len=5, call 0xd85610).
+   RBX = ServerProjectileEntity*, RSI = owner ServerPlayer*, RDI = LaunchParams*. */
+begin a5_server_proj_launch
+    save
+    mov rcx,rbx
+    mov rdx,rsi
+    mov r8,rdi
+    call [rip+r2_a5_server_proj_launch_slots]
+    restore
+    call [rip+r2_a5_server_proj_launch_slots+8]
+    jmp [rip+r2_a5_server_proj_launch_slots+16]
+slots a5_server_proj_launch,3
+
+/* Phase 3: ClientBulletEntity::init tail (0x1b01f82, len=5, call 0xb6b790).
+   R14 = ClientBulletEntity*. */
+begin a5_client_bullet_init
+    save
+    mov rcx,r14
+    call [rip+r2_a5_client_bullet_init_slots]
+    restore
+    call [rip+r2_a5_client_bullet_init_slots+8]
+    jmp [rip+r2_a5_client_bullet_init_slots+16]
+slots a5_client_bullet_init,3
+
+/* Phase 3: CharacterPhysicsEntity::update multiplier copy (0xec7d32, len=13, cont 0xec7d3f).
+   Replays movss xmm0,[rbx+0x180]; movss [rbp+0x60],xmm0, then scales [rbp+0x58..+0x60]. */
+begin a5_char_physics_mult
+    movss xmm0,dword ptr [rbx+0x180]
+    movss dword ptr [rbp+0x60],xmm0
+    save
+    mov rcx,rbx
+    lea rdx,[rbp+0x58]
+    call [rip+r2_a5_char_physics_mult_slots]
+    restore
+    jmp [rip+r2_a5_char_physics_mult_slots+8]
+slots a5_char_physics_mult,2

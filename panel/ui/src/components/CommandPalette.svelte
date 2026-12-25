@@ -48,6 +48,46 @@
           void store.refreshFromDisk();
         },
       },
+      {
+        id: 'char-god',
+        kind: 'setting',
+        title: '锁血 / 无敌开关（真人 / 人机）',
+        subtitle: '角色与生存 · 拦截全部正数伤害（保留菜单重新部署）',
+        keywords: 'god mode 锁血 无敌 不死 生存 survival',
+        run: () => store.jumpTo('character', 'char.survival'),
+      },
+      {
+        id: 'char-nofall',
+        kind: 'setting',
+        title: '免疫撞墙与摔落伤害',
+        subtitle: '角色与生存 · 高速跑跳撞墙不暴毙（保留中弹与载具碾压）',
+        keywords: 'no fall damage 撞墙 摔落 摔伤 免摔 跑酷 生存',
+        run: () => store.jumpTo('character', 'char.survival'),
+      },
+      {
+        id: 'char-dmg-taken',
+        kind: 'setting',
+        title: '全局承伤倍率 / 加减伤',
+        subtitle: '角色与生存 · 0× 免疫、0.1× 十倍抗打、2× 脆皮',
+        keywords: 'damage taken 承伤 减伤 增伤 抗伤 护甲 生存',
+        run: () => store.jumpTo('character', 'char.damage_taken'),
+      },
+      {
+        id: 'char-max-hp',
+        kind: 'setting',
+        title: '血量上限倍率（服务端 + HUD 同步）',
+        subtitle: '角色与生存 · 按原版血量等比缩放，支持自然回血与医疗箱',
+        keywords: 'max health hp 血量 生命值 上限 精英兵 生存',
+        run: () => store.jumpTo('character', 'char.max_health'),
+      },
+      {
+        id: 'char-mobility',
+        kind: 'setting',
+        title: '全局移动速度 / 冲刺 / 跳跃高度',
+        subtitle: '角色与生存 · 双端无锁隔离，零拉回，保留刺刀与开镜修正',
+        keywords: 'move speed sprint jump 移速 移动 速度 冲刺 奔跑 跳高 跳跃 物理',
+        run: () => store.jumpTo('character', 'char.mobility'),
+      },
     ];
 
     if (store.schema) {

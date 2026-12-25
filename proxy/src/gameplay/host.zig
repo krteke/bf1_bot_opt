@@ -376,20 +376,10 @@ pub fn a5HostStart(mod: Addr, host: Addr, file: [*:0]const w.WCHAR) bool {
         mem.spotBytes(host + 0xd2e69c, "\x0f\x28\x57\x40") and
         mem.gameplayInstall(host, 1, &smoke_hooks, "alpha5 smoke");
 
-    tuning.orig_detonate = @ptrFromInt(host + 0xd31df0);
-    var detonate_hooks = [_]mem.GameplayHook{.{
-        .rva = 0xd2e697,
-        .len = 5,
-        .expect = "\xe8\x54\x37\x00\x00",
-        .veneer = mem.veneer("p1_call"),
-        .fn_addr = @intFromPtr(&tuning.detonateExec),
-        .continuation = .{ 0xd2e69c, 0, 0 },
-    }};
-    tuning.detonate_hook_ready = sight.a5_smoke_ready and
-        mem.spotBytes(host + 0xd31df0, "\x40\x55\x41\x54\x41\x55\x41\x56\x41\x57") and
-        mem.gameplayInstall(host, 1, &detonate_hooks, "alpha5 detonate");
+    _ = tuning.installDetonateHook(host, sight.a5_smoke_ready);
 
     tuning.init(host);
+    tuning.installServerPhase3Hooks(host);
     if (!state.alpha_server) tuning.startClientSync(host);
 
     rules.t5_features = (if (damage) rules.T5_HIT else 0) |
@@ -402,7 +392,7 @@ pub fn a5HostStart(mod: Addr, host: Addr, file: [*:0]const w.WCHAR) bool {
     tuning.poll(w.GetTickCount64(), true);
 
     log.plog(
-        "alpha5 host roster=1 damage={d} aim={d} seats={d} panel={d} giant={d} loadout={d} cavalry={d} vehicles={d} names={d} smoke={d} reaction={d} team_hook={d} smoke_hook={d} tuning_hook={d}",
+        "alpha5 host roster=1 damage={d} aim={d} seats={d} panel={d} giant={d} loadout={d} cavalry={d} vehicles={d} names={d} smoke={d} reaction={d} team_hook={d} smoke_hook={d} tuning_hook={d} p3_hooks={d}/{d}/{d}/{d}",
         .{
             @intFromBool(damage),
             @intFromBool(aim),
@@ -417,7 +407,11 @@ pub fn a5HostStart(mod: Addr, host: Addr, file: [*:0]const w.WCHAR) bool {
             sight.sight_reaction_ms,
             @intFromBool(a5_team_ready),
             @intFromBool(sight.a5_smoke_ready),
-            @intFromBool(tuning.detonate_hook_ready),
+            @intFromBool(tuning.hooks.detonate_hook_ready),
+            @intFromBool(tuning.hooks.vehicle_dmg_ready),
+            @intFromBool(tuning.hooks.horse_dmg_ready),
+            @intFromBool(tuning.hooks.server_proj_ready),
+            @intFromBool(tuning.hooks.char_physics_ready),
         },
     );
     return true;

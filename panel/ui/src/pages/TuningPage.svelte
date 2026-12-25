@@ -1,9 +1,13 @@
 <script lang="ts">
   import {
     AlertTriangle,
+    ArrowRight,
     CheckCircle2,
+    ChevronDown,
+    ChevronRight,
     Code2,
     Flame,
+    Gauge,
     Globe,
     Info,
     Layers,
@@ -19,13 +23,15 @@
   import SliderNumber from '../components/SliderNumber.svelte';
   import ToggleSwitch from '../components/ToggleSwitch.svelte';
   import { readEnumPref, store, writeLocalStorage } from '../lib/store.svelte';
-  import type { TuningApplyTo, TuningFieldOp, TuningGlobal, TuningRootObj } from '../lib/types';
+  import type { TuningApplyTo, TuningFieldOp, TuningRootObj } from '../lib/types';
   import {
+    countModifiedMobilityChannels,
     countModifiedWeaponChannels,
     EBX_CHANNEL_MAP,
     EBX_CHANNELS,
     effectiveGlobalEbxMult,
     findManagedFieldRule,
+    findMobilityRule,
     formatEbxLivePreview,
     formatLivePreview,
     isNearOne,
@@ -33,6 +39,7 @@
     TUNING_ROOT_OBJS,
     type EbxChannelSpec,
     type GlobalNumericKey,
+    type MobilityChannelKey,
   } from '../lib/weaponProfiles';
 
   const TUNING_TABS = ['weapons', 'global', 'fields'] as const;
@@ -44,6 +51,7 @@
   let pickerKind = $state<PickerKind>('exact');
   let pickerSearch = $state('');
   let customId = $state('');
+  let mobilityOpen = $state(false);
 
   $effect(() => {
     writeLocalStorage('bf1_tuning_tab', activeTab);
@@ -57,9 +65,24 @@
     sliderMax: number;
   }[] = [
     { label: '伤害倍率', hk: 'damage_human', bk: 'damage_bot', min: 0, sliderMax: 5 },
+    { label: '载具/战马受击伤害', hk: 'vehicle_damage_human', bk: 'vehicle_damage_bot', min: 0, sliderMax: 5 },
     { label: '爆炸半径', hk: 'blast_radius_human', bk: 'blast_radius_bot', min: 0, sliderMax: 5 },
     { label: '爆炸伤害', hk: 'blast_damage_human', bk: 'blast_damage_bot', min: 0, sliderMax: 5 },
     { label: '爆炸冲量', hk: 'blast_impulse_human', bk: 'blast_impulse_bot', min: 0, sliderMax: 5 },
+  ];
+
+  const WEAPON_MOBILITY_PAIRS: {
+    label: string;
+    wkH: MobilityChannelKey;
+    wkB: MobilityChannelKey;
+    min: number;
+    sliderMax: number;
+    step: number;
+    hint: string;
+  }[] = [
+    { label: '基础移动速度', wkH: 'move_h', wkB: 'move_b', min: 0.05, sliderMax: 3, step: 0.05, hint: '在角色全局移速基础上叠加' },
+    { label: '冲刺奔跑速度', wkH: 'sprint_h', wkB: 'sprint_b', min: 0.05, sliderMax: 3, step: 0.05, hint: '保留刺刀/开镜修正' },
+    { label: '跳跃高度', wkH: 'jump_h', wkB: 'jump_b', min: 0.05, sliderMax: 5, step: 0.05, hint: '>1 跳得更高' },
   ];
 
   const APPLY_MODES: { value: TuningApplyTo; label: string }[] = [
@@ -122,7 +145,7 @@
           ['已发现武器', String(shmT.weapons)],
           ['生效字段', String(shmT.applied)],
           ['原值备份槽', String(shmT.snapshots)],
-          ['Shadow 隔离', shmT.has_shadows ? '已激活' : '共享模式'],
+          ['隔离 / Phase 3', `${shmT.has_shadows ? 'Shadow 已激活' : '共享'} · ${shmT.has_phase3 ? 'P3 就绪' : 'P3 未挂'}`],
         ],
       };
     }
@@ -137,7 +160,7 @@
           ['已发现武器', logT.weapons || '0'],
           ['生效字段', logT.applied || '0'],
           ['原值备份槽', logT.snapshots || '0'],
-          ['Shadow 副本/绑定', `${logT.shadows || '0'} / ${logT.bindings || '0'}`],
+          ['Shadow / 弹道 / 绑定', `${logT.shadows || '0'} / ${logT.bullets || '0'} / ${logT.bindings || '0'}`],
         ],
       };
     }
@@ -403,11 +426,12 @@
     const keys = [
       'dmg_h', 'dmg_b', 'br_h', 'br_b', 'bd_h', 'bd_b', 'bi_h', 'bi_b',
       'rof', 'mag', 'reload', 'overheat', 'recoil', 'spread', 'speed', 'grav', 'drag',
-      'rof_b', 'mag_b', 'reload_b', 'overheat_b', 'recoil_b', 'spread_b',
+      'rof_b', 'mag_b', 'reload_b', 'overheat_b', 'recoil_b', 'spread_b', 'speed_b', 'grav_b', 'drag_b',
     ] as const;
     for (const k of keys) selectedWeapon[k] = 1;
     const low = selectedWeapon.target.toLowerCase();
     store.tuningDraft.fields = store.tuningDraft.fields.filter((f) => f.target.toLowerCase() !== low);
+    store.clearWeaponMobility(selectedWeapon.target);
     store.notify(`已将「${store.lookupTarget(selectedWeapon.target).label}」全部参数归 1`, 'info');
   }
 
@@ -701,7 +725,7 @@
                 {const info = $derived(store.lookupTarget(w.target))}
                 {const lw = $derived(store.lookupLiveWeapon(w.target))}
                 {const wp = $derived(resolveWeaponProfile(w.target, info.meta, lw))}
-                {const modCount = $derived(countModifiedWeaponChannels(w, tuning.fields))}
+                {const modCount = $derived(countModifiedWeaponChannels(w, tuning.fields, tuning.mobility))}
                 <button
                   type="button"
                   onclick={() => (store.selectedTuningTarget = w.target)}
@@ -830,7 +854,7 @@
                     {#if liveWeapon.shared_expl > 1}
                       <strong>{liveWeapon.shared_expl - 1}</strong> 把武器共用同一份爆炸数据
                     {/if}
-                    ，修改弹道/抛射物类 EBX 字段会同步影响这些共享武器（伤害与爆炸倍率走独立钩子不受影响）。
+                    ，修改「真人+人机同步」模式下的共享抛射物自定义反射字段会同步影响这些共享武器（隔离模式下的初速/重力/阻力及伤害/爆炸倍率均走独立隔离副本或钩子，互不串扰）。
                   </span>
                 </div>
               {/if}
@@ -947,12 +971,12 @@
               </div>
             {/if}
 
-            <!-- Unified Weapon Isolation Scope Bar (Phase 2: Combat + Shadow Copy EBX) -->
+            <!-- Unified Weapon Isolation Scope Bar (Phase 2 + Phase 3: Full 9-Channel + Combat Isolation) -->
             <div class="bf-surface px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap">
               <div class="min-w-0">
-                <div class="text-xs font-semibold text-bf-text">真人 / 人机生效范围（Phase 2 Shadow Copy 全隔离）</div>
+                <div class="text-xs font-semibold text-bf-text">真人 / 人机生效范围（Phase 2 + Phase 3 全通道隔离）</div>
                 <div class="text-[11px] text-bf-muted mt-0.5">
-                  伤害、爆炸、以及射速 / 弹匣 / 换弹 / 过热 / 后坐力 / 散布均可对真人与人机独立生效；调整弹匣容量即时刷新当前弹夹。
+                  伤害、爆炸，以及全部 9 项武器性能（射速/弹匣/换弹/过热/后坐/散布/初速/重力/阻力）均可对真人与人机双端独立生效；弹匣容量即时刷新。
                 </div>
               </div>
               <div class="inline-flex p-0.5 rounded-md bg-[#0d1117] border border-white/8 shrink-0">
@@ -1028,11 +1052,11 @@
                   </h4>
                   <span class="text-[11px] text-bf-muted">
                     {#if selectedWeapon.apply_to === 'human_only'}
-                      射速/弹匣/换弹/过热/后坐/散布仅对真人生效（Shadow Copy 隔离）
+                      全部 9 项武器/弹道参数仅对真人生效（Shadow Copy + Spawn 隔离）
                     {:else if selectedWeapon.apply_to === 'bot_only'}
-                      射速/弹匣/换弹/过热/后坐/散布仅对人机生效（Shadow Copy 隔离）
+                      全部 9 项武器/弹道参数仅对人机生效（Shadow Copy + Spawn 隔离）
                     {:else if selectedWeapon.apply_to === 'split'}
-                      真人与人机独立 Shadow Copy 副本，各自互不干扰
+                      真人与人机独立 Shadow Copy &amp; 弹道副本，双端互不干扰
                     {:else}
                       自动备份原值，删除规则即无损还原
                     {/if}
@@ -1109,6 +1133,85 @@
                 </div>
               </div>
             {/if}
+
+            <!-- Section D: Collapsible Per-Held-Weapon Mobility Linkage (Phase 3) -->
+            {const mobRule = $derived(findMobilityRule(tuning.mobility, target))}
+            {const mobCount = $derived(countModifiedMobilityChannels(mobRule))}
+            <div class="bf-surface overflow-hidden">
+              <div class="w-full px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onclick={() => (mobilityOpen = !mobilityOpen)}
+                  class="flex items-center gap-2 text-left cursor-pointer flex-1 min-w-0"
+                >
+                  {#if mobilityOpen}
+                    <ChevronDown class="w-4 h-4 text-bf-muted shrink-0" />
+                  {:else}
+                    <ChevronRight class="w-4 h-4 text-bf-muted shrink-0" />
+                  {/if}
+                  <Gauge class="w-4 h-4 text-bf-brass shrink-0" />
+                  <span class="text-xs font-semibold text-bf-text">手持此武器移速 / 冲刺 / 跳高联动（Phase 3）</span>
+                  {#if mobCount > 0}
+                    <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-bf-brass/20 text-bf-brass-bright border border-bf-brass/40 shrink-0">
+                      {mobCount} 项已改
+                    </span>
+                  {:else}
+                    <span class="text-[11px] text-bf-muted truncate">默认 1.0（按需展开设置）</span>
+                  {/if}
+                </button>
+                {#if mobCount > 0}
+                  <button
+                    type="button"
+                    onclick={() => store.clearWeaponMobility(target)}
+                    class="px-2 py-0.5 rounded text-[11px] bg-white/5 hover:bg-white/10 text-bf-muted hover:text-bf-text border border-white/8 cursor-pointer shrink-0"
+                  >
+                    归 1
+                  </button>
+                {/if}
+              </div>
+
+              {#if mobilityOpen}
+                <div class="px-3.5 pb-3.5 pt-2 border-t border-white/6 space-y-2.5">
+                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <p class="text-[11px] text-bf-muted">
+                      可选：仅在士兵当前手持本武器时与「角色与生存」全局移速/跳跃相乘叠加，双端预测零拉回；全部归 1 自动移除规则。
+                    </p>
+                    <button
+                      type="button"
+                      onclick={() => (store.activePage = 'character')}
+                      class="inline-flex items-center gap-1 text-[11px] font-medium text-bf-brass-bright hover:underline cursor-pointer shrink-0"
+                    >
+                      <span>去「角色与生存」设置全局移速与防撞墙</span>
+                      <ArrowRight class="w-3 h-3" />
+                    </button>
+                  </div>
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {#each WEAPON_MOBILITY_PAIRS as mp (mp.wkH)}
+                      <SliderNumber
+                        compact
+                        label={`真人 · ${mp.label}`}
+                        hint={mp.hint}
+                        value={mobRule ? mobRule[mp.wkH] : 1}
+                        min={mp.min}
+                        sliderMax={mp.sliderMax}
+                        step={mp.step}
+                        onchange={(v) => store.setWeaponMobilityChannel(target, mp.wkH, v)}
+                      />
+                      <SliderNumber
+                        compact
+                        label={`人机 · ${mp.label}`}
+                        hint={mp.hint}
+                        value={mobRule ? mobRule[mp.wkB] : 1}
+                        min={mp.min}
+                        sliderMax={mp.sliderMax}
+                        step={mp.step}
+                        onchange={(v) => store.setWeaponMobilityChannel(target, mp.wkB, v)}
+                      />
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+            </div>
           </div>
         </div>
       {/if}
@@ -1121,7 +1224,7 @@
           <div class="flex items-center justify-between gap-2">
             <div>
               <h3 class="text-sm font-semibold">全局伤害与爆炸倍率（真人 / 人机 100% 隔离）</h3>
-              <p class="text-xs text-bf-muted mt-0.5">与具体武器规则相乘生效；1 = 原版不变</p>
+              <p class="text-xs text-bf-muted mt-0.5">覆盖步兵伤害、载具/战马受击（仅缩伤害不缩维修）与爆炸，与具体武器规则相乘生效</p>
             </div>
             <button
               type="button"
@@ -1167,9 +1270,9 @@
         <section class="bf-card p-5 space-y-4">
           <div class="flex items-center justify-between gap-2 flex-wrap">
             <div>
-              <h3 class="text-sm font-semibold">全局武器性能倍率（Shadow Copy 支持真人 / 人机隔离）</h3>
+              <h3 class="text-sm font-semibold">全局武器与弹道倍率（Phase 2 + Phase 3 全隔离）</h3>
               <p class="text-xs text-bf-muted mt-0.5">
-                射速、弹匣、换弹、过热、后坐力、散布支持按真人/人机独立生效；弹丸初速/重力/阻力为共享弹道
+                射速、弹匣、换弹、过热、后坐力、散布、初速、重力、阻力全部支持按真人 / 人机双端独立生效
               </p>
             </div>
             <div class="flex items-center gap-2 flex-wrap">

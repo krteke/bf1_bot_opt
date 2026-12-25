@@ -154,7 +154,7 @@ pub const GameplayHook = struct {
     veneer: Veneer,
     fn_addr: Addr,
     continuation: [3]u32 = .{ 0, 0, 0 },
-    applied: [12]u8 = @splat(0),
+    applied: [16]u8 = @splat(0),
 };
 
 pub fn gameplayInstall(mod: Addr, mask: u32, hooks: []GameplayHook, name: []const u8) bool {
@@ -300,6 +300,26 @@ pub extern const r2_a5_team_c_slots: [0]u8;
 pub extern const r2_a5_team_request: [0]u8;
 pub extern const r2_a5_team_request_end: [0]u8;
 pub extern const r2_a5_team_request_slots: [0]u8;
+
+pub extern const r2_a5_vehicle_dmg: [0]u8;
+pub extern const r2_a5_vehicle_dmg_end: [0]u8;
+pub extern const r2_a5_vehicle_dmg_slots: [0]u8;
+
+pub extern const r2_a5_horse_dmg: [0]u8;
+pub extern const r2_a5_horse_dmg_end: [0]u8;
+pub extern const r2_a5_horse_dmg_slots: [0]u8;
+
+pub extern const r2_a5_server_proj_launch: [0]u8;
+pub extern const r2_a5_server_proj_launch_end: [0]u8;
+pub extern const r2_a5_server_proj_launch_slots: [0]u8;
+
+pub extern const r2_a5_client_bullet_init: [0]u8;
+pub extern const r2_a5_client_bullet_init_end: [0]u8;
+pub extern const r2_a5_client_bullet_init_slots: [0]u8;
+
+pub extern const r2_a5_char_physics_mult: [0]u8;
+pub extern const r2_a5_char_physics_mult_end: [0]u8;
+pub extern const r2_a5_char_physics_mult_slots: [0]u8;
 
 pub fn veneer(comptime name: []const u8) Veneer {
     return .{

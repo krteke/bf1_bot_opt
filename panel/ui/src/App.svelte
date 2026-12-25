@@ -8,6 +8,7 @@
   import OverviewPage from './pages/OverviewPage.svelte';
   import RulesPage from './pages/RulesPage.svelte';
   import BansPage from './pages/BansPage.svelte';
+  import CharacterPage from './pages/CharacterPage.svelte';
   import TuningPage from './pages/TuningPage.svelte';
   import TelemetryPage from './pages/TelemetryPage.svelte';
   import BackupsPage from './pages/BackupsPage.svelte';
@@ -71,6 +72,8 @@
           <RulesPage />
         {:else if store.activePage === 'bans'}
           <BansPage />
+        {:else if store.activePage === 'character'}
+          <CharacterPage />
         {:else if store.activePage === 'tuning'}
           <TuningPage />
         {:else if store.activePage === 'telemetry'}

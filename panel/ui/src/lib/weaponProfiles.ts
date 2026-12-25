@@ -5,6 +5,7 @@ import type {
   TuningFieldOp,
   TuningFieldRule,
   TuningGlobal,
+  TuningMobilityRule,
   TuningRootObj,
   TuningWeaponRule,
 } from './types';
@@ -22,15 +23,30 @@ export type WeaponArchetypeId =
   | 'melee'
   | 'gadget_utility';
 
-export type ShadowBotChannelKey = 'rof_b' | 'mag_b' | 'reload_b' | 'overheat_b' | 'recoil_b' | 'spread_b';
+export type ShadowBotChannelKey =
+  | 'rof_b'
+  | 'mag_b'
+  | 'reload_b'
+  | 'overheat_b'
+  | 'recoil_b'
+  | 'spread_b'
+  | 'speed_b'
+  | 'grav_b'
+  | 'drag_b';
 export type GlobalBotEbxKey =
   | 'rof_mult_bot'
   | 'mag_mult_bot'
   | 'reload_mult_bot'
   | 'overheat_mult_bot'
   | 'recoil_mult_bot'
-  | 'spread_mult_bot';
-export type GlobalNumericKey = Exclude<keyof TuningGlobal, 'weapon_apply_to'>;
+  | 'spread_mult_bot'
+  | 'speed_mult_bot'
+  | 'gravity_mult_bot'
+  | 'drag_mult_bot';
+export type GlobalNumericKey = {
+  [K in keyof TuningGlobal]: TuningGlobal[K] extends number ? K : never;
+}[keyof TuningGlobal];
+export type MobilityChannelKey = Exclude<keyof TuningMobilityRule, 'target'>;
 
 export type WeaponChannelKey =
   | 'dmg_h'
@@ -72,9 +88,9 @@ export const EBX_CHANNELS: EbxChannelSpec[] = [
   { key: 'overheat', globalKey: 'overheat_mult', shadowIsolated: true, botKey: 'overheat_b', globalBotKey: 'overheat_mult_bot', label: '过热热量', hint: '<1 更难过热', min: 0, sliderMax: 3, step: 0.05 },
   { key: 'recoil', globalKey: 'recoil_mult', shadowIsolated: true, botKey: 'recoil_b', globalBotKey: 'recoil_mult_bot', label: '后坐力', hint: '<1 更稳', min: 0, sliderMax: 3, step: 0.05 },
   { key: 'spread', globalKey: 'spread_mult', shadowIsolated: true, botKey: 'spread_b', globalBotKey: 'spread_mult_bot', label: '散布精度', hint: '<1 更准', min: 0, sliderMax: 3, step: 0.05 },
-  { key: 'speed', globalKey: 'speed_mult', shadowIsolated: false, label: '弹丸初速', hint: '>1 更快（共享）', min: 0, sliderMax: 4, step: 0.05 },
-  { key: 'grav', globalKey: 'gravity_mult', shadowIsolated: false, label: '弹丸重力', hint: '0 无下坠（共享）', min: 0, sliderMax: 3, step: 0.05 },
-  { key: 'drag', globalKey: 'drag_mult', shadowIsolated: false, label: '空气阻力', hint: '0 无减速（共享）', min: 0, sliderMax: 3, step: 0.05 },
+  { key: 'speed', globalKey: 'speed_mult', shadowIsolated: true, botKey: 'speed_b', globalBotKey: 'speed_mult_bot', label: '弹丸初速', hint: '>1 更快 · 双端隔离', min: 0, sliderMax: 4, step: 0.05 },
+  { key: 'grav', globalKey: 'gravity_mult', shadowIsolated: true, botKey: 'grav_b', globalBotKey: 'gravity_mult_bot', label: '弹丸重力', hint: '0 无下坠 · 双端隔离', min: 0, sliderMax: 3, step: 0.05 },
+  { key: 'drag', globalKey: 'drag_mult', shadowIsolated: true, botKey: 'drag_b', globalBotKey: 'drag_mult_bot', label: '空气阻力', hint: '0 无减速 · 双端隔离', min: 0, sliderMax: 3, step: 0.05 },
 ];
 
 export const EBX_CHANNEL_MAP = Object.fromEntries(
@@ -1166,7 +1182,41 @@ export function createDefaultWeaponRule(target: string): TuningWeaponRule {
     overheat_b: 1,
     recoil_b: 1,
     spread_b: 1,
+    speed_b: 1,
+    grav_b: 1,
+    drag_b: 1,
   };
+}
+
+export function createDefaultMobilityRule(target: string): TuningMobilityRule {
+  return {
+    target,
+    move_h: 1,
+    move_b: 1,
+    sprint_h: 1,
+    sprint_b: 1,
+    jump_h: 1,
+    jump_b: 1,
+  };
+}
+
+export function findMobilityRule(
+  list: TuningMobilityRule[] | undefined,
+  target: string,
+): TuningMobilityRule | undefined {
+  if (!list || !target) return undefined;
+  const low = target.toLowerCase();
+  return list.find((m) => m.target.toLowerCase() === low);
+}
+
+export function countModifiedMobilityChannels(rule: TuningMobilityRule | undefined): number {
+  if (!rule) return 0;
+  let n = 0;
+  const keys: MobilityChannelKey[] = ['move_h', 'move_b', 'sprint_h', 'sprint_b', 'jump_h', 'jump_b'];
+  for (const k of keys) {
+    if (!isNearOne(rule[k])) n++;
+  }
+  return n;
 }
 
 export function effectiveGlobalEbxMult(
@@ -1200,12 +1250,16 @@ export function findManagedFieldRule(
   );
 }
 
-export function countModifiedWeaponChannels(rule: TuningWeaponRule, fields: TuningFieldRule[]): number {
+export function countModifiedWeaponChannels(
+  rule: TuningWeaponRule,
+  fields: TuningFieldRule[],
+  mobility?: TuningMobilityRule[],
+): number {
   let n = 0;
   const keys: WeaponChannelKey[] = [
     'dmg_h', 'dmg_b', 'br_h', 'br_b', 'bd_h', 'bd_b', 'bi_h', 'bi_b',
     'rof', 'mag', 'reload', 'overheat', 'recoil', 'spread', 'speed', 'grav', 'drag',
-    'rof_b', 'mag_b', 'reload_b', 'overheat_b', 'recoil_b', 'spread_b',
+    'rof_b', 'mag_b', 'reload_b', 'overheat_b', 'recoil_b', 'spread_b', 'speed_b', 'grav_b', 'drag_b',
   ];
   for (const k of keys) {
     if (!isNearOne(rule[k])) n++;
@@ -1214,6 +1268,7 @@ export function countModifiedWeaponChannels(rule: TuningWeaponRule, fields: Tuni
   for (const f of fields) {
     if (f.target.toLowerCase() === tLow) n++;
   }
+  n += countModifiedMobilityChannels(findMobilityRule(mobility, rule.target));
   return n;
 }
 

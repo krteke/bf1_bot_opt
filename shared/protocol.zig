@@ -143,12 +143,15 @@ pub const TUNING_FILENAME = "bf1bot_tuning.cfg";
 pub const WEAPONS_LIVE_FILENAME = "bf1bot_weapons_live.json";
 pub const TUNING_MAX_WEAPONS: usize = 64;
 pub const TUNING_MAX_FIELDS: usize = 128;
+pub const TUNING_MAX_MOBILITY: usize = 64;
 
 pub const TuningFlag = struct {
     pub const ENABLED: u32 = 1 << 0;
     pub const HAS_WEAPONS: u32 = 1 << 1;
     pub const HAS_FIELDS: u32 = 1 << 2;
     pub const HAS_SHADOWS: u32 = 1 << 3;
+    pub const HAS_PHASE3: u32 = 1 << 4;
+    pub const HAS_SURVIVAL: u32 = 1 << 5;
 };
 
 pub const TuningRoot = enum(u8) {
@@ -312,12 +315,18 @@ pub const EbxMults = struct {
             .overheat = self.overheat,
             .recoil = self.recoil,
             .spread = self.spread,
+            .speed = self.speed,
+            .grav = self.grav,
+            .drag = self.drag,
         };
     }
 };
 
-/// Phase 2 Shadow-Copy isolated weapon handling channels (100% Human vs Bot isolated
-/// via cloned `WeaponFiringData` / `FiringFunctionData` / `GunSwayData` bound per `WeaponFiring*`).
+/// Phase 2 + Phase 3 Shadow-Copy isolated weapon handling & ballistics channels:
+/// - `rof/mag/reload/overheat/recoil/spread/speed`: isolated per `WeaponFiring*` via cloned
+///   `WeaponFiringData` / `FiringFunctionData` / `GunSwayData` (`ShadowBundle`).
+/// - `grav/drag`: isolated per bullet instance at spawn/init via cloned `BulletEntityData`
+///   (`ShadowBulletBundle`) without touching network-ghosted `FiringFunctionData+0xE0`.
 pub const ShadowEbxMults = struct {
     rof: f32 = 1.0,
     mag: f32 = 1.0,
@@ -325,6 +334,9 @@ pub const ShadowEbxMults = struct {
     overheat: f32 = 1.0,
     recoil: f32 = 1.0,
     spread: f32 = 1.0,
+    speed: f32 = 1.0,
+    grav: f32 = 1.0,
+    drag: f32 = 1.0,
 
     pub inline fn mul(self: ShadowEbxMults, other: ShadowEbxMults) ShadowEbxMults {
         return .{
@@ -334,24 +346,46 @@ pub const ShadowEbxMults = struct {
             .overheat = self.overheat * other.overheat,
             .recoil = self.recoil * other.recoil,
             .spread = self.spread * other.spread,
+            .speed = self.speed * other.speed,
+            .grav = self.grav * other.grav,
+            .drag = self.drag * other.drag,
         };
     }
 
-    pub inline fn anyActive(self: ShadowEbxMults) bool {
+    pub inline fn hasHandlingActive(self: ShadowEbxMults) bool {
         return !nearOne(self.rof) or !nearOne(self.mag) or !nearOne(self.reload) or
-            !nearOne(self.overheat) or !nearOne(self.recoil) or !nearOne(self.spread);
+            !nearOne(self.overheat) or !nearOne(self.recoil) or !nearOne(self.spread) or
+            !nearOne(self.speed);
     }
 
-    pub inline fn eqlApprox(self: ShadowEbxMults, other: ShadowEbxMults) bool {
+    pub inline fn hasBallisticsActive(self: ShadowEbxMults) bool {
+        return !nearOne(self.grav) or !nearOne(self.drag);
+    }
+
+    pub inline fn anyActive(self: ShadowEbxMults) bool {
+        return self.hasHandlingActive() or self.hasBallisticsActive();
+    }
+
+    pub inline fn handlingEqlApprox(self: ShadowEbxMults, other: ShadowEbxMults) bool {
         return @abs(self.rof - other.rof) < 1e-4 and
             @abs(self.mag - other.mag) < 1e-4 and
             @abs(self.reload - other.reload) < 1e-4 and
             @abs(self.overheat - other.overheat) < 1e-4 and
             @abs(self.recoil - other.recoil) < 1e-4 and
-            @abs(self.spread - other.spread) < 1e-4;
+            @abs(self.spread - other.spread) < 1e-4 and
+            @abs(self.speed - other.speed) < 1e-4;
     }
 
-    pub inline fn withSharedBallistics(self: ShadowEbxMults, speed: f32, grav: f32, drag: f32) EbxMults {
+    pub inline fn ballisticsEqlApprox(self: ShadowEbxMults, other: ShadowEbxMults) bool {
+        return @abs(self.grav - other.grav) < 1e-4 and
+            @abs(self.drag - other.drag) < 1e-4;
+    }
+
+    pub inline fn eqlApprox(self: ShadowEbxMults, other: ShadowEbxMults) bool {
+        return self.handlingEqlApprox(other) and self.ballisticsEqlApprox(other);
+    }
+
+    pub inline fn toEbx(self: ShadowEbxMults) EbxMults {
         return .{
             .rof = self.rof,
             .mag = self.mag,
@@ -359,9 +393,23 @@ pub const ShadowEbxMults = struct {
             .overheat = self.overheat,
             .recoil = self.recoil,
             .spread = self.spread,
-            .speed = speed,
-            .grav = grav,
-            .drag = drag,
+            .speed = self.speed,
+            .grav = self.grav,
+            .drag = self.drag,
+        };
+    }
+
+    pub inline fn toHandlingEbx(self: ShadowEbxMults) EbxMults {
+        return .{
+            .rof = self.rof,
+            .mag = self.mag,
+            .reload = self.reload,
+            .overheat = self.overheat,
+            .recoil = self.recoil,
+            .spread = self.spread,
+            .speed = self.speed,
+            .grav = 1.0,
+            .drag = 1.0,
         };
     }
 };
@@ -372,6 +420,95 @@ pub const ResolvedShadowSides = struct {
 
     pub inline fn isSplit(self: ResolvedShadowSides) bool {
         return !self.human.eqlApprox(self.bot);
+    }
+
+    pub inline fn isHandlingSplit(self: ResolvedShadowSides) bool {
+        return !self.human.handlingEqlApprox(self.bot);
+    }
+
+    pub inline fn isBallisticsSplit(self: ResolvedShadowSides) bool {
+        return !self.human.ballisticsEqlApprox(self.bot);
+    }
+};
+
+pub const MobilityMults = struct {
+    move_h: f32 = 1.0,
+    move_b: f32 = 1.0,
+    sprint_h: f32 = 1.0,
+    sprint_b: f32 = 1.0,
+    jump_h: f32 = 1.0,
+    jump_b: f32 = 1.0,
+
+    pub inline fn mul(self: MobilityMults, other: MobilityMults) MobilityMults {
+        return .{
+            .move_h = self.move_h * other.move_h,
+            .move_b = self.move_b * other.move_b,
+            .sprint_h = self.sprint_h * other.sprint_h,
+            .sprint_b = self.sprint_b * other.sprint_b,
+            .jump_h = self.jump_h * other.jump_h,
+            .jump_b = self.jump_b * other.jump_b,
+        };
+    }
+
+    pub inline fn anyActive(self: MobilityMults) bool {
+        return !nearOne(self.move_h) or !nearOne(self.move_b) or
+            !nearOne(self.sprint_h) or !nearOne(self.sprint_b) or
+            !nearOne(self.jump_h) or !nearOne(self.jump_b);
+    }
+
+    pub inline fn forSide(self: MobilityMults, is_human: bool) [3]f32 {
+        return if (is_human)
+            .{ self.move_h, self.sprint_h, self.jump_h }
+        else
+            .{ self.move_b, self.sprint_b, self.jump_b };
+    }
+};
+
+pub const SurvivalConfig = struct {
+    god_h: bool = false,
+    god_b: bool = false,
+    no_fall_h: bool = false,
+    no_fall_b: bool = false,
+    dmg_taken_h: f32 = 1.0,
+    dmg_taken_b: f32 = 1.0,
+    max_hp_h: f32 = 1.0,
+    max_hp_b: f32 = 1.0,
+
+    pub inline fn hasDamageRule(self: SurvivalConfig) bool {
+        return self.god_h or self.god_b or
+            self.no_fall_h or self.no_fall_b or
+            !nearOne(self.dmg_taken_h) or !nearOne(self.dmg_taken_b);
+    }
+
+    pub inline fn hasMaxHealth(self: SurvivalConfig) bool {
+        return !nearOne(self.max_hp_h) or !nearOne(self.max_hp_b);
+    }
+
+    pub inline fn anyActive(self: SurvivalConfig) bool {
+        return self.hasDamageRule() or self.hasMaxHealth();
+    }
+};
+
+pub const Phase3Globals = struct {
+    veh_dmg_h: f32 = 1.0,
+    veh_dmg_b: f32 = 1.0,
+    mobility: MobilityMults = .{},
+    survival: SurvivalConfig = .{},
+
+    pub inline fn hasVehicleDamage(self: Phase3Globals) bool {
+        return !nearOne(self.veh_dmg_h) or !nearOne(self.veh_dmg_b);
+    }
+
+    pub inline fn hasMobility(self: Phase3Globals) bool {
+        return self.mobility.anyActive();
+    }
+
+    pub inline fn hasSurvivalDamage(self: Phase3Globals) bool {
+        return self.survival.hasDamageRule();
+    }
+
+    pub inline fn hasMaxHealth(self: Phase3Globals) bool {
+        return self.survival.hasMaxHealth();
     }
 };
 
@@ -434,8 +571,8 @@ pub const TUNING_CHANNELS = [_]TuningFloatRange{
     .{ .global_key = "drag_mult", .weapon_key = "drag", .min = 0.0, .max = 100000.0 },
 };
 
-/// Optional 6 trailing columns on `weapon|...` (Phase 2 v2 format) and matching `global.*_bot` keys
-/// for independent bot-side Shadow Copy multipliers when `apply_to` is `bot_only` or `split`.
+/// Optional 9 trailing columns on `weapon|...` (v2 = first 6, v3 = all 9) and matching `global.*_bot`
+/// keys for independent bot-side Shadow Copy multipliers when `apply_to` is `bot_only` or `split`.
 pub const TUNING_BOT_EBX_CHANNELS = [_]TuningFloatRange{
     .{ .global_key = "rof_mult_bot", .weapon_key = "rof_b", .min = 0.001, .max = 100000.0 },
     .{ .global_key = "mag_mult_bot", .weapon_key = "mag_b", .min = 0.001, .max = 100000.0 },
@@ -443,10 +580,45 @@ pub const TUNING_BOT_EBX_CHANNELS = [_]TuningFloatRange{
     .{ .global_key = "overheat_mult_bot", .weapon_key = "overheat_b", .min = 0.0, .max = 100000.0 },
     .{ .global_key = "recoil_mult_bot", .weapon_key = "recoil_b", .min = 0.0, .max = 100000.0 },
     .{ .global_key = "spread_mult_bot", .weapon_key = "spread_b", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "speed_mult_bot", .weapon_key = "speed_b", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "gravity_mult_bot", .weapon_key = "grav_b", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "drag_mult_bot", .weapon_key = "drag_b", .min = 0.0, .max = 100000.0 },
 };
 
-pub const TUNING_WEAPON_COLS: usize = 3 + TUNING_CHANNELS.len;
-pub const TUNING_WEAPON_COLS_V2: usize = TUNING_WEAPON_COLS + TUNING_BOT_EBX_CHANNELS.len;
+/// Phase 3 global channels: Vehicle/Horse incoming damage scaling + CharacterPhysicsEntity mobility.
+pub const TUNING_PHASE3_GLOBALS = [_]TuningFloatRange{
+    .{ .global_key = "vehicle_damage_human", .weapon_key = "veh_dmg_h", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "vehicle_damage_bot", .weapon_key = "veh_dmg_b", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "move_speed_human", .weapon_key = "move_h", .min = 0.05, .max = 20.0 },
+    .{ .global_key = "move_speed_bot", .weapon_key = "move_b", .min = 0.05, .max = 20.0 },
+    .{ .global_key = "sprint_speed_human", .weapon_key = "sprint_h", .min = 0.05, .max = 20.0 },
+    .{ .global_key = "sprint_speed_bot", .weapon_key = "sprint_b", .min = 0.05, .max = 20.0 },
+    .{ .global_key = "jump_height_human", .weapon_key = "jump_h", .min = 0.05, .max = 50.0 },
+    .{ .global_key = "jump_height_bot", .weapon_key = "jump_b", .min = 0.05, .max = 50.0 },
+};
+
+/// Per-held-weapon mobility linkage columns on `mobility|target|move_h|move_b|sprint_h|sprint_b|jump_h|jump_b`.
+pub const TUNING_MOBILITY_CHANNELS = TUNING_PHASE3_GLOBALS[2..8];
+
+/// Character survival global switches & multipliers (`global.*` in `bf1bot_tuning.cfg`).
+pub const TUNING_SURVIVAL_BOOLS = [_][]const u8{
+    "god_mode_human",
+    "god_mode_bot",
+    "no_fall_damage_human",
+    "no_fall_damage_bot",
+};
+
+pub const TUNING_SURVIVAL_FLOATS = [_]TuningFloatRange{
+    .{ .global_key = "damage_taken_human", .weapon_key = "dmg_taken_h", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "damage_taken_bot", .weapon_key = "dmg_taken_b", .min = 0.0, .max = 100000.0 },
+    .{ .global_key = "max_health_human", .weapon_key = "max_hp_h", .min = 0.05, .max = 100.0 },
+    .{ .global_key = "max_health_bot", .weapon_key = "max_hp_b", .min = 0.05, .max = 100.0 },
+};
+
+pub const TUNING_WEAPON_COLS: usize = 3 + TUNING_CHANNELS.len; // 20 (v1)
+pub const TUNING_WEAPON_COLS_V2: usize = TUNING_WEAPON_COLS + 6; // 26 (v2)
+pub const TUNING_WEAPON_COLS_V3: usize = TUNING_WEAPON_COLS + TUNING_BOT_EBX_CHANNELS.len; // 29 (v3)
+pub const TUNING_MOBILITY_COLS: usize = 2 + TUNING_MOBILITY_CHANNELS.len; // 8
 
 /// Canonical boolean flag parser shared by `dinput8.dll` and `bf1-panel`.
 /// Accepts `true`/`yes`/`on` (case-insensitive), `false`/`no`/`off`, and base-10 integers (non-zero = true).
@@ -562,34 +734,86 @@ test "protocol invariants" {
     try std.testing.expect(!tuningTargetsAlias("*", "U_MP18_Factory"));
     try std.testing.expect(tuningTargetsAlias("*", "*"));
 
-    // Phase 2 Shadow Copy side resolution
-    try std.testing.expectEqual(@as(usize, 6), TUNING_BOT_EBX_CHANNELS.len);
+    // Phase 2 + Phase 3 Shadow Copy side resolution
+    try std.testing.expectEqual(@as(usize, 9), TUNING_BOT_EBX_CHANNELS.len);
+    try std.testing.expectEqual(@as(usize, 8), TUNING_PHASE3_GLOBALS.len);
+    try std.testing.expectEqual(@as(usize, 6), TUNING_MOBILITY_CHANNELS.len);
     try std.testing.expectEqual(@as(usize, 26), TUNING_WEAPON_COLS_V2);
-    const s_both = resolveEffectiveShadowSides(.both, .{ .rof = 1.5 }, .{}, null, .{}, .{});
+    try std.testing.expectEqual(@as(usize, 29), TUNING_WEAPON_COLS_V3);
+    try std.testing.expectEqual(@as(usize, 8), TUNING_MOBILITY_COLS);
+    const s_both = resolveEffectiveShadowSides(.both, .{ .rof = 1.5, .grav = 0.5 }, .{}, null, .{}, .{});
     try std.testing.expect(!s_both.isSplit());
+    try std.testing.expect(!s_both.isHandlingSplit());
+    try std.testing.expect(!s_both.isBallisticsSplit());
     try std.testing.expectApproxEqAbs(@as(f32, 1.5), s_both.human.rof, 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 1.5), s_both.bot.rof, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), s_both.human.grav, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), s_both.bot.grav, 0.0001);
 
-    const s_ho = resolveEffectiveShadowSides(.both, .{ .mag = 2.0 }, .{}, .human_only, .{ .rof = 1.5, .recoil = 0.2 }, .{});
+    const s_ho = resolveEffectiveShadowSides(.both, .{ .mag = 2.0 }, .{}, .human_only, .{ .rof = 1.5, .recoil = 0.2, .speed = 2.5, .grav = 0.1 }, .{});
     try std.testing.expect(s_ho.isSplit());
+    try std.testing.expect(s_ho.isHandlingSplit());
+    try std.testing.expect(s_ho.isBallisticsSplit());
     try std.testing.expectApproxEqAbs(@as(f32, 1.5), s_ho.human.rof, 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 2.0), s_ho.human.mag, 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 0.2), s_ho.human.recoil, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.5), s_ho.human.speed, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.1), s_ho.human.grav, 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), s_ho.bot.rof, 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 2.0), s_ho.bot.mag, 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), s_ho.bot.recoil, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), s_ho.bot.speed, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), s_ho.bot.grav, 0.0001);
+
+    const s_ball_only = resolveEffectiveShadowSides(.both, .{}, .{}, .human_only, .{ .grav = 0.25, .drag = 0.0 }, .{});
+    try std.testing.expect(!s_ball_only.isHandlingSplit());
+    try std.testing.expect(s_ball_only.isBallisticsSplit());
 
     const s_split = resolveEffectiveShadowSides(
         .human_only,
         .{ .rof = 1.2 },
         .{},
         .split,
-        .{ .mag = 2.0 },
-        .{ .rof = 0.5, .recoil = 1.8 },
+        .{ .mag = 2.0, .drag = 0.5 },
+        .{ .rof = 0.5, .recoil = 1.8, .drag = 2.0 },
     );
     try std.testing.expect(s_split.isSplit());
     try std.testing.expectApproxEqAbs(@as(f32, 1.2), s_split.human.rof, 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 2.0), s_split.human.mag, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), s_split.human.drag, 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), s_split.bot.rof, 0.0001);
     try std.testing.expectApproxEqAbs(@as(f32, 1.8), s_split.bot.recoil, 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0), s_split.bot.drag, 0.0001);
+
+    // Phase 3 mobility combination
+    const m_glob: MobilityMults = .{ .move_h = 1.2, .sprint_h = 1.5, .jump_h = 2.0, .move_b = 0.8 };
+    const m_wep: MobilityMults = .{ .move_h = 1.5, .jump_b = 1.25 };
+    const m_eff = m_glob.mul(m_wep);
+    try std.testing.expect(m_eff.anyActive());
+    const mh = m_eff.forSide(true);
+    const mb = m_eff.forSide(false);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.8), mh[0], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.5), mh[1], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.0), mh[2], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.8), mb[0], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), mb[1], 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.25), mb[2], 0.0001);
+
+    // Character survival config invariants
+    try std.testing.expectEqual(@as(usize, 4), TUNING_SURVIVAL_BOOLS.len);
+    try std.testing.expectEqual(@as(usize, 4), TUNING_SURVIVAL_FLOATS.len);
+    const surv_default: SurvivalConfig = .{};
+    try std.testing.expect(!surv_default.anyActive());
+    try std.testing.expect(!surv_default.hasDamageRule());
+    try std.testing.expect(!surv_default.hasMaxHealth());
+    const surv_no_fall: SurvivalConfig = .{ .no_fall_h = true };
+    try std.testing.expect(surv_no_fall.hasDamageRule());
+    try std.testing.expect(!surv_no_fall.hasMaxHealth());
+    try std.testing.expect(surv_no_fall.anyActive());
+    const surv_hp: SurvivalConfig = .{ .max_hp_h = 3.0 };
+    try std.testing.expect(!surv_hp.hasDamageRule());
+    try std.testing.expect(surv_hp.hasMaxHealth());
+    try std.testing.expect(surv_hp.anyActive());
+    const surv_dmg: SurvivalConfig = .{ .dmg_taken_b = 0.5 };
+    try std.testing.expect(surv_dmg.hasDamageRule());
 }

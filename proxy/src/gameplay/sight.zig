@@ -273,6 +273,8 @@ pub fn inventory(player: Addr, body: Addr, bot: i32) void {
                 if (valid_wf) tuning.syncWeaponInstance(firing, sw_data, bot < 0);
             }
         }
+        tuning.syncServerSoldierMobility(body, bot < 0);
+        tuning.syncServerSoldierHealth(body, bot < 0);
     }
 }
 
