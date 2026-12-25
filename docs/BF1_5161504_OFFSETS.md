@@ -244,7 +244,9 @@
 | 名称 | RVA / 偏移 | 说明 |
 | --- | --- | --- |
 | `ClientGameContext` 单例指针 | `host + 0x37f4758` | `+0x30` level link（客户端换图检测，`getLevel` 函数在 `0xb3f640`：`link - 0xc8`），`+0x68` `ClientPlayerManager*` |
-| `getLocalClientPlayer()` | `host + 0x6e3d60` | 零参辅助函数（前 8 字节 `\x40\x57\x48\x83\xec\x30\x48\xc7`），内部调 `0xb3eb30` + `ClientPlayerManager::getLocalPlayer(0)` (`0xb7ebf0`)；调用前需确认 `ClientGameContext != 0` 且 `+0x68 != 0` |
+| `getLocalClientPlayer()` | `host + 0x6e3d60` | 零参辅助函数（前 8 字节 `\x40\x57\x48\x83\xec\x30\x48\xc7`），内部调 `0xb3eb30` + `ClientPlayerManager::getLocalPlayer(0)` (`0xb7ebf0`)；**严禁从外部 `CreateThread` 线程调用**：消息监听器 `0xb44930` 校验 `GetCurrentThreadId() == *(u32*)(host + 0x37fc180)`（主线程 TID）或 `0x3123a0`（Frostbite Job 线程），否则跳入 `0xb44280` 反篡改上报，而 `0xb44280` 内部又会回调 `0xb7ebf0` 造成无限递归栈溢出崩溃！必须在主线程或 Frostbite 仿真线程调用，且调用前确认 `ClientGameContext != 0`、`+0x68 != 0` 及 `*(u32*)(host + 0x37fc180) != 0` |
+| `main_thread_id` | `host + 0x37fc180` | `u32`，由 `Client::init` (`0xb39808`) 写入的客户端主线程 TID；配合 `0x37fc3f0` 线程标志表供 `0xb44930` 校验 |
+| `Main::updateClient` | `host + 0x2f13b0` | 客户端主线程每帧更新入口（内部调 `Client::preFrameUpdate 0xb4b180` 与 `Client::update 0xb4d9d0` / `Client::renderFrame 0xb49cc0`）；汇聚点 **`0x2f14fe`** 为 5 字节 `call 0x31ac20`（`\xe8\x1d\x97\x02\x00`，`0x31ac20` 仅返回 `host + 0x347a488`），可直接用 `p1_call` 挂钩在主线程安全执行客户端定时同步 |
 | `ClientPlayer::getControllable()` | `host + 0xb7a250` | 解 `WeakPtr` `[rcx + 0x1d28]`（`*(Addr*)p - 8`）返回 `ClientControllableEntity*` / `ClientSoldierEntity*` |
 | `ClientSoldierEntity` | `ClassInfo 0x3e86240` | **`+0x698`** `ClientSoldierWeaponsComponent*`（由 `0x136362f` `getComponent` 编译器实证） |
 | `ClientSoldierWeaponsComponent` | vtable `0x2c72958`（`ClassInfo 0x3e88350`，ctor 设虚表于 `0x13ca02b`） | **`+0x8A8..+0x8B0`** `[begin, end]` 为 `ClientSoldierWeapon*` 指针数组（与服务端 `+0x7C0..+0x7C8` 镜像，由 `0x13cd550` 实证） |
@@ -279,8 +281,9 @@
   - **全 59 MB 二进制唯一调用点**：`0xd2e697`（5 字节 `\xe8\x54\x37\x00\x00`，紧跟 `0xd2e669` 的 `SpawnDelay <= 0` 检查之后）。
   - 内部消费 `entity + 0x28` 的 `ShockwaveRadius (+0xb0)`、`BlastRadius (+0xa4)`、`BlastDamage (+0xa0)`，并通过虚表 `+0xc8` 及辅助函数 `0xd2b5d0` / `0xd2d040` 读取 `InnerBlastRadius (+0x9c)`、`BlastImpulse (+0xa8)`、`ShockwaveImpulse (+0xb4)`。
 
-### 4.4 客户端武器构造挂点
+### 4.4 客户端武器构造与主线程帧同步挂点
 - **`a5_client_weapon` 挂点**：`0x13c9d30`（10 字节 `\x48\x8d\x05\xd9\x89\x8a\x01\x48\x89\x03`，原指令 `lea rax, [rip+0x18a89d9]; mov [rbx], rax`，将 `ClientSoldierWeapon` 虚表 `0x2c72710` 写入 `[rbx]`；此时 `rsi` 为 `SoldierWeaponData*`）。
+- **`alpha5 client tick` 挂点**：`0x2f14fe`（5 字节 `\xe8\x1d\x97\x02\x00`，`Main::updateClient` 尾部的 `call 0x31ac20`，复用 `p1_call` 跳板，固定运行在客户端主线程，节流 250ms 驱动 `UseDedicatedServer=1` 与 `-Client.ServerIp` 的热同步和本地 `WeaponFiring`/`GunSway` 绑定）。
 
 ---
 

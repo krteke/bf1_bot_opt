@@ -222,7 +222,14 @@ var tuning_host: Addr = 0;
 var client_host_base: Addr = 0;
 var client_last_level: Addr = 0;
 var last_host_tick_ms: u64 = 0;
-var client_sync_started: i32 = 0;
+var client_tick_ready: bool = false;
+var orig_client_tick_get: ?*const fn () callconv(.c) Addr = null;
+var client_next_sync_ms: u64 = 0;
+var client_next_shm_open_ms: u64 = 0;
+var client_panel_view: ?*const shm.T5Panel = null;
+var client_last_shm_ver: i32 = -1;
+var client_was_remote: bool = false;
+var client_tick_logged: bool = false;
 var get_local_client_player: ?*const fn () callconv(.c) Addr = null;
 
 pub fn noteHostTick(now: u64) void {
@@ -236,7 +243,7 @@ fn isRemoteClientMode(now: u64) bool {
     if (state.alpha_server) return false;
     if (state.alpha_client) return true;
     const last = @atomicLoad(u64, &last_host_tick_ms, .acquire);
-    return last == 0 or (now -| last) > 2500;
+    return last == 0 or (now -| last) > 1500;
 }
 
 // Double-buffered lock-free rule map for hot hooks (RCU style, kept in .bss).
@@ -1512,9 +1519,9 @@ fn syncClientWorldLocked() ?Addr {
     return level;
 }
 
-fn checkClientWorldChange() void {
-    if (!tuning_initialized or !isRemoteClientMode(w.GetTickCount64())) return;
-    if (currentClientLevel() == @atomicLoad(Addr, &client_last_level, .acquire)) return;
+fn checkClientWorldChange() bool {
+    if (!tuning_initialized or !isRemoteClientMode(w.GetTickCount64())) return false;
+    if (currentClientLevel() == @atomicLoad(Addr, &client_last_level, .acquire)) return false;
     var changed_level: ?Addr = null;
     {
         w.AcquireSRWLockExclusive(&tuning_lock);
@@ -1523,7 +1530,9 @@ fn checkClientWorldChange() void {
     }
     if (changed_level) |lvl| {
         log.plog("test5 tuning client world_reset level=0x{x}", .{lvl});
+        return true;
     }
+    return false;
 }
 
 pub fn poll(now: u64, force: bool) void {
@@ -1838,10 +1847,15 @@ fn syncStandaloneGunSway(gun_sway: Addr, sw_data: Addr, is_human: bool) void {
 
 /// Scans the local client player's `ClientSoldierWeaponsComponent+0x8A8..0x8B0` and binds every
 /// `ClientSoldierWeapon`'s `m_predictedFiring (+0x4A48)`, `m_correctedFiring (+0x4A50)`, and
-/// `ReplicatedFiring->GunSway (+0x4A38 -> +0x1D8)` to the Human Shadow Copy (Solo & `ALPHA_CLIENT`).
+/// `ReplicatedFiring->GunSway (+0x4A38 -> +0x1D8)` to the Human Shadow Copy (Solo & Remote Client).
+/// MUST only be called from Frostbite's main thread (`host+0x37fc180`) or a registered Frostbite
+/// job thread (e.g. `a5Tick`): calling `0x6e3d60` from an external `CreateThread` triggers
+/// `0x140b44930 -> 0x140b44280 -> 0x140b7ebf0` infinite recursion stack overflow!
 pub fn syncLocalClientWeapons() void {
     if (!tuning_initialized or tuning_host == 0) return;
     const get_local = get_local_client_player orelse return;
+    // Wait until Client::init (`0x140b39808`) has recorded `main_thread_id` at `host+0x37fc180`.
+    if (mem.spotInt(tuning_host + 0x37fc180) == 0) return;
     const ctx = mem.spotPtr(tuning_host + 0x37f4758);
     if (ctx == 0 or mem.spotPtr(ctx + 0x30) == 0 or mem.spotPtr(ctx + 0x68) == 0) return;
 
@@ -2022,102 +2036,135 @@ pub fn installClientWeaponHook(host: Addr) bool {
     return ok;
 }
 
-/// Lightweight sync thread for both explicit LAN clients (`ALPHA_CLIENT`) AND the main game
-/// window process (`UseDedicatedServer=1`, which starts as Solo in the menu and later stops its
-/// local `a5Tick` when joining the local dedicated server).
-/// Watches `bf1bot_panel.shm::tuning_version`, `bf1bot_tuning.cfg` mtime, and `ClientGameContext->level`.
-fn clientSyncThread(_: ?*anyopaque) callconv(.winapi) w.DWORD {
-    var last_shm_ver: i32 = -1;
-    var panel_view: ?*const shm.T5Panel = null;
-    var was_remote = state.alpha_client;
-
-    log.plog("alpha5 client tuning sync active alpha_client={d}", .{@intFromBool(state.alpha_client)});
-    if (state.alpha_client) {
-        checkClientWorldChange();
-        poll(w.GetTickCount64(), true);
-    }
-
-    while (true) {
-        const now = w.GetTickCount64();
-        const remote = isRemoteClientMode(now);
-        if (!remote) {
-            // Local solo/menu server (`a5Tick`) owns tuning polling & world resets right now.
-            // Release any prior dedicated-server SHM mapping so the next match opens the fresh file.
-            if (panel_view) |pv| {
-                _ = w.UnmapViewOfFile(@ptrCast(pv));
-                panel_view = null;
-                last_shm_ver = -1;
-            }
-            // Keep `client_last_level` fresh so transitioning to a dedicated server detects level changes accurately.
-            @atomicStore(Addr, &client_last_level, currentClientLevel(), .release);
-            was_remote = false;
-            w.Sleep(250);
-            continue;
-        }
-
-        if (panel_view == null) {
-            if (server.panelPath()) |spath| {
-                const disk = w.CreateFileW(
-                    spath,
-                    w.GENERIC_READ,
-                    w.FILE_SHARE_READ | w.FILE_SHARE_WRITE | w.FILE_SHARE_DELETE,
-                    null,
-                    w.OPEN_EXISTING,
-                    w.FILE_ATTRIBUTE_NORMAL,
-                    null,
-                );
-                if (disk != w.INVALID_HANDLE_VALUE) {
-                    const map = w.CreateFileMappingW(disk, null, w.PAGE_READONLY, 0, shm.SHM_SIZE, null);
-                    _ = w.CloseHandle(disk);
-                    if (map) |m| {
-                        if (w.MapViewOfFile(m, w.FILE_MAP_READ, 0, 0, shm.SHM_SIZE)) |v| {
-                            panel_view = @ptrCast(@alignCast(v));
-                        }
-                        _ = w.CloseHandle(m);
-                    }
-                }
-            }
-        }
-
-        // Synchronize client map change (coordinated with `clientWeaponCreated` via `client_last_level`).
-        checkClientWorldChange();
-
-        var force = !was_remote;
-        was_remote = true;
-        if (panel_view) |p| {
-            if (@atomicLoad(u32, &p.signature, .acquire) == shm.SHM_SIGNATURE) {
-                const ver = @atomicLoad(i32, &p.tuning_version, .acquire);
-                if (ver != last_shm_ver) {
-                    last_shm_ver = ver;
-                    force = true;
-                }
-            }
-        }
-        poll(now, force);
-        syncLocalClientWeapons();
-        w.Sleep(250);
+fn closeClientPanelView() void {
+    if (client_panel_view) |pv| {
+        _ = w.UnmapViewOfFile(@ptrCast(pv));
+        client_panel_view = null;
+        client_last_shm_ver = -1;
     }
 }
 
-/// Installs the client weapon hook and starts the client sync thread (safe to call once per non-server process).
+/// Runs directly on Frostbite's Client main thread via `Main::updateClient` (`0x2f14fe`),
+/// throttled to 250ms. Zero extra threads, zero cross-thread UAF with `ClientSoldierWeapon`,
+/// and passes `0x140b44930`'s `GetCurrentThreadId() == main_thread_id` check cleanly.
+fn clientFrameStep(now: u64) void {
+    if (!client_tick_logged) {
+        client_tick_logged = true;
+        log.plog("alpha5 client tuning tick active tid={d} alpha_client={d}", .{
+            w.GetCurrentThreadId(),
+            @intFromBool(state.alpha_client),
+        });
+    }
+
+    const host = tuning_host;
+    if (host == 0) return;
+    const ctx = mem.spotPtr(host + 0x37f4758);
+    if (ctx == 0 or mem.spotPtr(ctx + 0x30) == 0 or mem.spotPtr(ctx + 0x68) == 0) {
+        // Still booting or mid-loading screen; clear remote edge so joining triggers a fresh poll.
+        client_was_remote = false;
+        return;
+    }
+
+    if (!isRemoteClientMode(now)) {
+        // Local solo/menu server (`a5Tick`) owns tuning polling & world resets right now.
+        // Release any prior dedicated-server SHM mapping so the next match opens the fresh file.
+        closeClientPanelView();
+        client_was_remote = false;
+        return;
+    }
+
+    // Synchronize client map change (coordinated with `clientWeaponCreated` via `client_last_level`).
+    if (checkClientWorldChange()) {
+        // Reopen SHM on level transitions in case the dedicated server restarted.
+        closeClientPanelView();
+    }
+
+    if (client_panel_view == null and now >= client_next_shm_open_ms) {
+        client_next_shm_open_ms = now + 500;
+        if (server.panelPath()) |spath| {
+            const disk = w.CreateFileW(
+                spath,
+                w.GENERIC_READ,
+                w.FILE_SHARE_READ | w.FILE_SHARE_WRITE | w.FILE_SHARE_DELETE,
+                null,
+                w.OPEN_EXISTING,
+                w.FILE_ATTRIBUTE_NORMAL,
+                null,
+            );
+            if (disk != w.INVALID_HANDLE_VALUE) {
+                const map = w.CreateFileMappingW(disk, null, w.PAGE_READONLY, 0, shm.SHM_SIZE, null);
+                _ = w.CloseHandle(disk);
+                if (map) |m| {
+                    if (w.MapViewOfFile(m, w.FILE_MAP_READ, 0, 0, shm.SHM_SIZE)) |v| {
+                        client_panel_view = @ptrCast(@alignCast(v));
+                    }
+                    _ = w.CloseHandle(m);
+                }
+            }
+        }
+    }
+
+    var force = !client_was_remote;
+    client_was_remote = true;
+    if (client_panel_view) |p| {
+        if (@atomicLoad(u32, &p.signature, .acquire) == shm.SHM_SIGNATURE) {
+            const ver = @atomicLoad(i32, &p.tuning_version, .acquire);
+            if (ver != client_last_shm_ver) {
+                client_last_shm_ver = ver;
+                force = true;
+            }
+        }
+    }
+    poll(now, force);
+
+    // Strictly verify we are on Frostbite's recorded main thread before calling `0x6e3d60`.
+    const main_tid: u32 = @bitCast(mem.spotInt(host + 0x37fc180));
+    if (main_tid != 0 and w.GetCurrentThreadId() == main_tid) {
+        syncLocalClientWeapons();
+    }
+}
+
+fn clientFrameTick() callconv(.c) Addr {
+    const now = w.GetTickCount64();
+    if (tuning_initialized and now >= client_next_sync_ms) {
+        client_next_sync_ms = now + 250;
+        clientFrameStep(now);
+    }
+    return if (orig_client_tick_get) |f| f() else tuning_host + 0x347a488;
+}
+
+pub fn installClientTickHook(host: Addr) bool {
+    if (client_tick_ready) return true;
+    const expect = "\xe8\x1d\x97\x02\x00";
+    if (!mem.spotBytes(host + 0x2f14fe, expect) or
+        !mem.spotBytes(host + 0x31ac20, "\x48\x8d\x05\x61\xf8\x15\x03\xc3"))
+    {
+        return false;
+    }
+    orig_client_tick_get = @ptrFromInt(host + 0x31ac20);
+    var hooks = [_]mem.GameplayHook{.{
+        .rva = 0x2f14fe,
+        .len = 5,
+        .expect = expect,
+        .veneer = mem.veneer("p1_call"),
+        .fn_addr = @intFromPtr(&clientFrameTick),
+        .continuation = .{ 0x2f1503, 0, 0 },
+    }};
+    const ok = mem.gameplayInstall(host, 1, &hooks, "alpha5 client tick");
+    client_tick_ready = ok;
+    return ok;
+}
+
+/// Installs the client weapon hook and client main-thread frame tick hook (safe to call once per non-server process).
 pub fn startClientSync(host: Addr) void {
     init(host);
     @atomicStore(Addr, &client_host_base, host, .release);
     @atomicStore(Addr, &client_last_level, currentClientLevel(), .release);
     const hooked = installClientWeaponHook(host);
-    var started_thread = false;
-    if (@cmpxchgStrong(i32, &client_sync_started, 0, 1, .acq_rel, .monotonic) == null) {
-        const th = w.CreateThread(null, 0, clientSyncThread, null, 0, null);
-        if (th) |h| {
-            _ = w.CloseHandle(h);
-            started_thread = true;
-        } else {
-            @atomicStore(i32, &client_sync_started, 0, .release);
-        }
-    }
-    log.plog("alpha5 client tuning ready weapon_hook={d} sync_thread={d}", .{
+    const ticked = installClientTickHook(host);
+    log.plog("alpha5 client tuning ready weapon_hook={d} tick_hook={d}", .{
         @intFromBool(hooked),
-        @intFromBool(started_thread),
+        @intFromBool(ticked),
     });
 }
 
