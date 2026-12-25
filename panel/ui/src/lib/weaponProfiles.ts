@@ -287,6 +287,7 @@ const FIELD_NO_BIPOD: SpecialReflectField = {
   op: 'set',
   kind: 'bool_toggle',
   onValue: 0,
+  liveOrigKey: 'support_req',
 };
 
 const FIELD_INSTANT_HIT: SpecialReflectField = {
@@ -298,6 +299,7 @@ const FIELD_INSTANT_HIT: SpecialReflectField = {
   op: 'set',
   kind: 'bool_toggle',
   onValue: 1,
+  liveOrigKey: 'instant_hit',
 };
 
 const FIELD_AUTO_REPLENISH: SpecialReflectField = {
@@ -312,6 +314,8 @@ const FIELD_AUTO_REPLENISH: SpecialReflectField = {
   sliderMax: 3,
   step: 0.05,
   hint: '<1 更快',
+  liveOrigKey: 'auto_replenish',
+  liveUnit: 's',
 };
 
 const SHOTGUN_PATTERNS = [
@@ -375,10 +379,18 @@ export function resolveWeaponProfile(
   if (live.caps.has_overheat && !ebxKeys.includes('overheat') && base.archetype !== 'melee') {
     ebxKeys.push('overheat');
   }
+  if (live.caps.has_sway === false) {
+    for (const k of ['recoil', 'spread'] as const) {
+      const idx = ebxKeys.indexOf(k);
+      if (idx !== -1) ebxKeys.splice(idx, 1);
+    }
+  }
   if (live.caps.has_alt && base.archetype !== 'dual_mode') {
     const existingIds = new Set(specialFields.map((s) => s.id));
     for (const f of [FIELD_ALT_ROF, FIELD_ALT_MAG, FIELD_ALT_PROJ_DMG, FIELD_ALT_PROJ_GRAV]) {
-      if (!existingIds.has(f.id)) specialFields.push(f);
+      if (!existingIds.has(f.id) && f.liveOrigKey && live.orig[f.liveOrigKey] !== undefined) {
+        specialFields.push(f);
+      }
     }
   }
   if (live.caps.has_support_req && !specialFields.some((s) => s.id === 'no_bipod')) {
@@ -593,6 +605,7 @@ function resolveStaticWeaponProfile(
           sliderMax: 5,
           step: 0.1,
           hint: '>1 飞得更远',
+          liveOrigKey: 'melee_impulse',
         },
         FIELD_DEPLOY_TIME,
       ],
@@ -695,6 +708,7 @@ function resolveStaticWeaponProfile(
         sliderMax: 3,
         step: 0.1,
         hint: '0 不弹跳',
+        liveOrigKey: 'bounce',
       },
       FIELD_AUTO_REPLENISH,
     ];
@@ -757,6 +771,8 @@ function resolveStaticWeaponProfile(
         sliderMax: 10,
         step: 0.1,
         hint: '>1 更容易空爆',
+        liveOrigKey: 'veh_det_radius',
+        liveUnit: 'm',
       });
     }
     return {
@@ -806,6 +822,8 @@ function resolveStaticWeaponProfile(
           sliderMax: 10,
           step: 0.1,
           hint: '>1 范围更大',
+          liveOrigKey: 'med_radius',
+          liveUnit: 'm',
         },
         {
           id: 'med_speed',
@@ -819,6 +837,8 @@ function resolveStaticWeaponProfile(
           sliderMax: 10,
           step: 0.1,
           hint: '>1 回血更快',
+          liveOrigKey: 'med_speed',
+          liveUnit: '/s',
         },
         {
           id: 'med_max',
@@ -832,6 +852,9 @@ function resolveStaticWeaponProfile(
           sliderMax: 10,
           step: 1,
           hint: '>1 放多个',
+          liveOrigKey: 'max_count',
+          liveUnit: '个',
+          liveRoundInt: true,
         },
       );
     } else if (low.includes('ammocrate')) {
@@ -849,6 +872,8 @@ function resolveStaticWeaponProfile(
           sliderMax: 10,
           step: 0.1,
           hint: '>1 范围更大',
+          liveOrigKey: 'ammo_radius',
+          liveUnit: 'm',
         },
         {
           id: 'ammo_speed',
@@ -862,6 +887,8 @@ function resolveStaticWeaponProfile(
           sliderMax: 10,
           step: 0.1,
           hint: '>1 补弹更快',
+          liveOrigKey: 'ammo_speed',
+          liveUnit: '/s',
         },
         {
           id: 'ammo_max',
@@ -875,6 +902,9 @@ function resolveStaticWeaponProfile(
           sliderMax: 10,
           step: 1,
           hint: '>1 放多个',
+          liveOrigKey: 'max_count',
+          liveUnit: '个',
+          liveRoundInt: true,
         },
       );
     } else if (low.includes('syringe')) {
@@ -894,6 +924,8 @@ function resolveStaticWeaponProfile(
           sliderMax: 3,
           step: 0.05,
           hint: '<1 冷却更短',
+          liveOrigKey: 'defib_cd',
+          liveUnit: 's',
         },
         {
           id: 'defib_atk',
@@ -907,6 +939,8 @@ function resolveStaticWeaponProfile(
           sliderMax: 3,
           step: 0.05,
           hint: '<1 动作更快',
+          liveOrigKey: 'defib_atk',
+          liveUnit: 's',
         },
       );
     } else if (low.includes('wrench')) {
@@ -925,6 +959,8 @@ function resolveStaticWeaponProfile(
         sliderMax: 10,
         step: 0.1,
         hint: '>1 冷却更快',
+        liveOrigKey: 'repair_recharge',
+        liveUnit: '/s',
       });
     } else if (low.includes('periscope')) {
       tagline = '战壕潜望镜侦察最远距离与高亮标记持续时间';
@@ -942,6 +978,8 @@ function resolveStaticWeaponProfile(
           sliderMax: 10,
           step: 0.1,
           hint: '>1 标得更远',
+          liveOrigKey: 'periscope_range',
+          liveUnit: 'm',
         },
         {
           id: 'periscope_spot_time',
@@ -955,6 +993,8 @@ function resolveStaticWeaponProfile(
           sliderMax: 10,
           step: 0.1,
           hint: '>1 标得更久',
+          liveOrigKey: 'periscope_spot_time',
+          liveUnit: 's',
         },
       );
     } else {
@@ -1074,6 +1114,8 @@ function resolveStaticWeaponProfile(
           sliderMax: 3,
           step: 0.05,
           hint: '<1 更早冷却',
+          liveOrigKey: 'heat_delay',
+          liveUnit: 's',
         },
         FIELD_DEPLOY_TIME,
         FIELD_FALLOFF_START,
@@ -1215,6 +1257,19 @@ export function formatEbxLivePreview(
       return formatLivePreview(orig.reload, mult, 's');
     case 'overheat':
       return formatLivePreview(orig.heat_per_bullet, mult, '/发');
+    case 'recoil': {
+      const base = orig.recoil_v ?? orig.recoil_h;
+      if (base === undefined) return '';
+      const label = orig.recoil_v !== undefined ? '°/发' : '°横/发';
+      return formatLivePreview(base, mult, label);
+    }
+    case 'spread': {
+      const base = orig.spread_ads ?? orig.spread_hip;
+      if (base === undefined) return '';
+      const prefix = orig.spread_ads !== undefined ? '开镜' : '腰射';
+      const inner = formatLivePreview(base, mult, '°');
+      return inner ? `${prefix}${inner}` : '';
+    }
     case 'speed':
       return formatLivePreview(orig.speed, mult, 'm/s');
     case 'grav':

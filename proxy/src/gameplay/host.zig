@@ -154,6 +154,7 @@ fn a5Tick(manager: Addr) callconv(.c) void {
     if (context == 0 or manager != mem.spotPtr(context + 0x68) or
         mem.spotPtr(mem.repair_mod + mod_layout.active.host_base) != priority.t5_host) return;
     const now = w.GetTickCount64();
+    tuning.noteHostTick(now);
     // Detect map/world transition BEFORE `tuning.poll` so stale weapon registrations never replay on the new map.
     _ = rules.t5CheckWorldReset();
     if (elites.a5_player_enabled) elites.a5PlayerWorld(context, now);
@@ -389,7 +390,7 @@ pub fn a5HostStart(mod: Addr, host: Addr, file: [*:0]const w.WCHAR) bool {
         mem.gameplayInstall(host, 1, &detonate_hooks, "alpha5 detonate");
 
     tuning.init(host);
-    if (!state.alpha_server) _ = tuning.installClientWeaponHook(host);
+    if (!state.alpha_server) tuning.startClientSync(host);
 
     rules.t5_features = (if (damage) rules.T5_HIT else 0) |
         (if (aim) rules.T5_SIGHT else 0) |

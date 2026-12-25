@@ -221,7 +221,23 @@ var weapon_reg_count: usize = 0;
 var tuning_host: Addr = 0;
 var client_host_base: Addr = 0;
 var client_last_level: Addr = 0;
+var last_host_tick_ms: u64 = 0;
+var client_sync_started: i32 = 0;
 var get_local_client_player: ?*const fn () callconv(.c) Addr = null;
+
+pub fn noteHostTick(now: u64) void {
+    @atomicStore(u64, &last_host_tick_ms, now, .release);
+}
+
+/// True when this process is acting purely as a client connected to a dedicated/LAN server
+/// (either explicitly via `-Client.ServerIp` or because the main game process stopped its local
+/// solo server tick after spawning `UseDedicatedServer=1`).
+fn isRemoteClientMode(now: u64) bool {
+    if (state.alpha_server) return false;
+    if (state.alpha_client) return true;
+    const last = @atomicLoad(u64, &last_host_tick_ms, .acquire);
+    return last == 0 or (now -| last) > 2500;
+}
 
 // Double-buffered lock-free rule map for hot hooks (RCU style, kept in .bss).
 var rule_maps: [2]RuleMap = .{ .{}, .{} };
@@ -266,17 +282,38 @@ pub fn splitWeaponPath(path: []const u8) PathParts {
     return .{ .leaf = leaf, .family = family };
 }
 
+fn normalizeWeaponId(src: []const u8, out: []u8) []const u8 {
+    var s = src;
+    if (s.len > 2 and std.ascii.startsWithIgnoreCase(s, "U_")) s = s[2..];
+    var pos: usize = 0;
+    var i: usize = 0;
+    while (i < s.len and pos < out.len) {
+        if (i + 5 <= s.len and std.ascii.eqlIgnoreCase(s[i .. i + 5], "_Wep_")) {
+            out[pos] = '_';
+            pos += 1;
+            i += 5;
+        } else {
+            out[pos] = std.ascii.toLower(s[i]);
+            pos += 1;
+            i += 1;
+        }
+    }
+    return out[0..pos];
+}
+
 /// Returns match specificity: `0` = no match, `1` = wildcard `"*"`, `2` = family match, `3` = exact variant match.
-/// Normalizes `"U_"` prefixes so client `SoldierWeaponBlueprint` names (`MP18_Factory`) match `U_MP18_Factory`.
+/// Normalizes `"U_"` prefixes and `"_Wep_"` DLC infixes so client `SoldierWeaponBlueprint` names
+/// (`MP18_Factory` / `BrowningM1917_Suppression`) match server `UnlockAsset` names (`U_MP18_Factory` / `U_BrowningM1917_Wep_Suppression`).
 pub fn weaponMatchRank(leaf: []const u8, family: []const u8, target: []const u8) u8 {
     if (target.len == 0) return 0;
     if (std.mem.eql(u8, target, "*")) return 1;
     if (leaf.len > 0) {
         if (std.ascii.eqlIgnoreCase(leaf, target)) return 3;
-        if (target.len > 2 and std.ascii.startsWithIgnoreCase(target, "U_") and
-            std.ascii.eqlIgnoreCase(leaf, target[2..])) return 3;
-        if (leaf.len > 2 and std.ascii.startsWithIgnoreCase(leaf, "U_") and
-            std.ascii.eqlIgnoreCase(leaf[2..], target)) return 3;
+        var norm_leaf: [96]u8 = undefined;
+        var norm_target: [96]u8 = undefined;
+        if (std.mem.eql(u8, normalizeWeaponId(leaf, &norm_leaf), normalizeWeaponId(target, &norm_target))) {
+            return 3;
+        }
     }
     if (family.len > 0 and std.ascii.eqlIgnoreCase(family, target)) return 2;
     return 0;
@@ -511,57 +548,6 @@ fn ruleMapLookup(key1: Addr, key2: Addr) protocol.CombatMults {
     return rule_maps[idx].lookup(key1, key2);
 }
 
-const RECOIL_PATHS = [_][]const u8{
-    "FirstShotRecoilMultiplier",
-    "Stand.NoZoom.Recoil.RecoilAmplitudeMax",
-    "Stand.NoZoom.Recoil.RecoilAmplitudeIncPerShot",
-    "Stand.NoZoom.Recoil.HorizontalRecoilAmplitudeIncPerShotMin",
-    "Stand.NoZoom.Recoil.HorizontalRecoilAmplitudeIncPerShotMax",
-    "Stand.NoZoom.Recoil.HorizontalRecoilAmplitudeMax",
-    "Stand.Zoom.Recoil.RecoilAmplitudeMax",
-    "Stand.Zoom.Recoil.RecoilAmplitudeIncPerShot",
-    "Stand.Zoom.Recoil.HorizontalRecoilAmplitudeIncPerShotMin",
-    "Stand.Zoom.Recoil.HorizontalRecoilAmplitudeIncPerShotMax",
-    "Stand.Zoom.Recoil.HorizontalRecoilAmplitudeMax",
-    "Crouch.NoZoom.Recoil.RecoilAmplitudeMax",
-    "Crouch.NoZoom.Recoil.RecoilAmplitudeIncPerShot",
-    "Crouch.Zoom.Recoil.RecoilAmplitudeMax",
-    "Crouch.Zoom.Recoil.RecoilAmplitudeIncPerShot",
-    "Prone.NoZoom.Recoil.RecoilAmplitudeMax",
-    "Prone.NoZoom.Recoil.RecoilAmplitudeIncPerShot",
-    "Prone.Zoom.Recoil.RecoilAmplitudeMax",
-    "Prone.Zoom.Recoil.RecoilAmplitudeIncPerShot",
-};
-
-const SPREAD_PATHS = [_][]const u8{
-    "FirstShotNoZoomDispersionMultiplier",
-    "FirstShotZoomDispersionMultiplier",
-    "Stand.NoZoom.BaseValue.MinAngle",
-    "Stand.NoZoom.BaseValue.MaxAngle",
-    "Stand.NoZoom.BaseValue.IncreasePerShot",
-    "Stand.NoZoom.Moving.MinAngle",
-    "Stand.NoZoom.Moving.MaxAngle",
-    "Stand.NoZoom.Moving.IncreasePerShot",
-    "Stand.Zoom.BaseValue.MinAngle",
-    "Stand.Zoom.BaseValue.MaxAngle",
-    "Stand.Zoom.BaseValue.IncreasePerShot",
-    "Stand.Zoom.Moving.MinAngle",
-    "Stand.Zoom.Moving.MaxAngle",
-    "Stand.Zoom.Moving.IncreasePerShot",
-    "Crouch.NoZoom.BaseValue.MinAngle",
-    "Crouch.NoZoom.BaseValue.MaxAngle",
-    "Crouch.NoZoom.BaseValue.IncreasePerShot",
-    "Crouch.Zoom.BaseValue.MinAngle",
-    "Crouch.Zoom.BaseValue.MaxAngle",
-    "Crouch.Zoom.BaseValue.IncreasePerShot",
-    "Prone.NoZoom.BaseValue.MinAngle",
-    "Prone.NoZoom.BaseValue.MaxAngle",
-    "Prone.NoZoom.BaseValue.IncreasePerShot",
-    "Prone.Zoom.BaseValue.MinAngle",
-    "Prone.Zoom.BaseValue.MaxAngle",
-    "Prone.Zoom.BaseValue.IncreasePerShot",
-};
-
 fn applyFfdEbxMode(comptime direct: bool, ffd: Addr, ebx: protocol.EbxMults) u32 {
     if (ffd == 0) return 0;
     const patchPathFn = if (direct) reflect.patchPathDirect else reflect.patchPath;
@@ -583,6 +569,8 @@ fn applyFfdEbxMode(comptime direct: bool, ffd: Addr, ebx: protocol.EbxMults) u32
         if (mem.spotPrefixedCount(rarr, 1, 16)) |rcnt| {
             for (0..rcnt) |i| {
                 const elem = rarr + i * 0x30;
+                applied += patchFloatFn(elem + 0x10, ebx.reload); // ReloadDelay
+                applied += patchFloatFn(elem + 0x14, ebx.reload); // BridgeDelay
                 applied += patchFloatFn(elem + 0x18, ebx.reload); // ReloadTime
                 applied += patchFloatFn(elem + 0x1C, ebx.reload); // ReloadTimeBulletsLeft
                 applied += patchFloatFn(elem + 0x20, ebx.reload); // PostReloadDelay
@@ -602,40 +590,61 @@ fn applyFfdEbxMode(comptime direct: bool, ffd: Addr, ebx: protocol.EbxMults) u32
     return applied;
 }
 
+/// Scales the compiled runtime recoil (`GunSwayData+0x18`, 6x `GunSwayRecoilData` stride `0x18`)
+/// and dispersion (`GunSwayData+0x10`, 24x `GunSwayDispersionData` stride `0x18`) arrays consumed
+/// directly by `GunSway` (`0x1413bf800` / `0x1413c4997`), plus suppression modifiers when present.
+/// Does NOT double-multiply `FirstShot*Multiplier` or waste snapshot slots on unused editor structs.
 fn applySwayEbxMode(comptime direct: bool, sway: Addr, ebx: protocol.EbxMults) u32 {
     if (sway == 0) return 0;
-    const patchPathFn = if (direct) reflect.patchPathDirect else reflect.patchPath;
     const patchFloatFn = if (direct) reflect.patchFloatAddrDirect else reflect.patchFloatAddr;
     var applied: u32 = 0;
     if (!protocol.nearOne(ebx.recoil)) {
-        for (RECOIL_PATHS) |p| {
-            if (patchPathFn(sway, p, true, ebx.recoil)) applied += 1;
-        }
-        // Also scale GunSwayData.Recoil array (+0x18, GunSwayRecoilData stride 0x18) when present.
         const rec_arr = mem.spotPtr(sway + 0x18);
         if (mem.spotPrefixedCount(rec_arr, 1, 32)) |rcnt| {
             for (0..rcnt) |i| {
                 const e = rec_arr + i * 0x18;
-                applied += patchFloatFn(e + 0x00, ebx.recoil);
-                applied += patchFloatFn(e + 0x04, ebx.recoil);
-                applied += patchFloatFn(e + 0x08, ebx.recoil);
-                applied += patchFloatFn(e + 0x0C, ebx.recoil);
-                applied += patchFloatFn(e + 0x10, ebx.recoil);
+                applied += patchFloatFn(e + 0x00, ebx.recoil); // RecoilAmplitudeMax
+                applied += patchFloatFn(e + 0x04, ebx.recoil); // RecoilAmplitudeIncPerShot
+                applied += patchFloatFn(e + 0x08, ebx.recoil); // HorizontalRecoilAmplitudeIncPerShotMin
+                applied += patchFloatFn(e + 0x0C, ebx.recoil); // HorizontalRecoilAmplitudeIncPerShotMax
+                applied += patchFloatFn(e + 0x10, ebx.recoil); // HorizontalRecoilAmplitudeMax
+            }
+        }
+        // SuppressionRecoilModifiers (+0x30, stride 0x14: 5 additive suppression recoil floats, verified 0x1413c4a0e).
+        if (!direct) {
+            const sup_rec = mem.spotPtr(sway + 0x30);
+            if (mem.spotPrefixedCount(sup_rec, 1, 8)) |scnt| {
+                for (0..scnt) |i| {
+                    const e = sup_rec + i * 0x14;
+                    applied += patchFloatFn(e + 0x00, ebx.recoil);
+                    applied += patchFloatFn(e + 0x04, ebx.recoil);
+                    applied += patchFloatFn(e + 0x08, ebx.recoil);
+                    applied += patchFloatFn(e + 0x0C, ebx.recoil);
+                    applied += patchFloatFn(e + 0x10, ebx.recoil);
+                }
             }
         }
     }
     if (!protocol.nearOne(ebx.spread)) {
-        for (SPREAD_PATHS) |p| {
-            if (patchPathFn(sway, p, true, ebx.spread)) applied += 1;
-        }
-        // Also scale GunSwayData.Dispersion array (+0x10, GunSwayDispersionData stride 0x18) when present.
         const disp_arr = mem.spotPtr(sway + 0x10);
         if (mem.spotPrefixedCount(disp_arr, 1, 64)) |dcnt| {
             for (0..dcnt) |i| {
                 const e = disp_arr + i * 0x18;
-                applied += patchFloatFn(e + 0x00, ebx.spread);
-                applied += patchFloatFn(e + 0x04, ebx.spread);
-                applied += patchFloatFn(e + 0x08, ebx.spread);
+                applied += patchFloatFn(e + 0x00, ebx.spread); // MinAngle
+                applied += patchFloatFn(e + 0x04, ebx.spread); // MaxAngle
+                applied += patchFloatFn(e + 0x08, ebx.spread); // IncreasePerShot
+            }
+        }
+        // SuppressionDispersionModifiers (+0x28, stride 0x18: Min/Max/Inc suppression spread floats).
+        if (!direct) {
+            const sup_disp = mem.spotPtr(sway + 0x28);
+            if (mem.spotPrefixedCount(sup_disp, 1, 16)) |scnt| {
+                for (0..scnt) |i| {
+                    const e = sup_disp + i * 0x18;
+                    applied += patchFloatFn(e + 0x00, ebx.spread);
+                    applied += patchFloatFn(e + 0x04, ebx.spread);
+                    applied += patchFloatFn(e + 0x08, ebx.spread);
+                }
             }
         }
     }
@@ -878,7 +887,8 @@ fn reapplyAllLocked() void {
     tuning_applied_count = applied;
     rebuildRuleMapLocked();
     if (state.alpha_server) publishShm();
-    const side: []const u8 = if (state.alpha_client) "client" else if (state.alpha_server) "server" else "solo";
+    const now = w.GetTickCount64();
+    const side: []const u8 = if (state.alpha_server) "server" else if (isRemoteClientMode(now)) "client" else "solo";
     log.plog(
         "test5 tuning side={s} ver={d} enabled={d} mask=0x{x} weapons={d} rules={d} fields={d} restored={d} applied={d} snapshots={d} shadows={d} bindings={d}",
         .{
@@ -1060,6 +1070,70 @@ fn readOrigReload(ffd: Addr) ?f32 {
     return if (v > 0.0) v else null;
 }
 
+const OrigRecoil = struct {
+    vertical: ?f32 = null,
+    horizontal: ?f32 = null,
+};
+
+/// Reads original per-shot vertical & horizontal recoil from `GunSwayData.Recoil[]` (`+0x18`, stride `0x18`).
+/// Prefers Stand Zoom (`[1]`), falling back to Stand NoZoom (`[0]`) when `[1]` is absent or zero.
+fn readOrigRecoil(sway: Addr) OrigRecoil {
+    if (sway == 0) return .{};
+    const rec_arr = mem.spotPtr(sway + 0x18);
+    const rcnt = mem.spotPrefixedCount(rec_arr, 1, 32) orelse return .{};
+    var idx: usize = if (rcnt > 1) 1 else 0;
+    var e = rec_arr + idx * 0x18;
+    var v = reflect.readOrigFloatAddr(e + 0x04) orelse 0.0;
+    var hmin = @abs(reflect.readOrigFloatAddr(e + 0x08) orelse 0.0);
+    var hmax = @abs(reflect.readOrigFloatAddr(e + 0x0C) orelse 0.0);
+    if (idx == 1 and v == 0.0 and hmin == 0.0 and hmax == 0.0) {
+        idx = 0;
+        e = rec_arr;
+        v = reflect.readOrigFloatAddr(e + 0x04) orelse 0.0;
+        hmin = @abs(reflect.readOrigFloatAddr(e + 0x08) orelse 0.0);
+        hmax = @abs(reflect.readOrigFloatAddr(e + 0x0C) orelse 0.0);
+    }
+    const h = @max(hmin, hmax);
+    if (v <= 0.0 and h <= 0.0) return .{};
+    return .{
+        .vertical = if (v > 0.0) v else null,
+        .horizontal = if (h > 0.0) h else null,
+    };
+}
+
+const OrigSpread = struct {
+    ads: ?f32 = null,
+    hip: ?f32 = null,
+    inc: ?f32 = null,
+};
+
+/// Reads original standing ADS (`[4]`) and Hip (`[0]`) MinAngle + IncreasePerShot from `GunSwayData.Dispersion[]` (`+0x10`, stride `0x18`).
+fn readOrigSpread(sway: Addr) OrigSpread {
+    if (sway == 0) return .{};
+    const disp_arr = mem.spotPtr(sway + 0x10);
+    const dcnt = mem.spotPrefixedCount(disp_arr, 1, 64) orelse return .{};
+    var out: OrigSpread = .{};
+    if (reflect.readOrigFloatAddr(disp_arr + 0x00)) |hip| {
+        if (hip >= 0.0) out.hip = hip;
+    }
+    if (dcnt > 4) {
+        const ads_e = disp_arr + 4 * 0x18;
+        if (reflect.readOrigFloatAddr(ads_e + 0x00)) |ads| {
+            if (ads >= 0.0) out.ads = ads;
+        }
+        if (reflect.readOrigFloatAddr(ads_e + 0x08)) |inc| {
+            if (inc > 0.0) out.inc = inc;
+        }
+    } else if (reflect.readOrigFloatAddr(disp_arr + 0x08)) |inc| {
+        if (inc > 0.0) out.inc = inc;
+    }
+    // If all angles are literally 0 (e.g. melee/gadget placeholder), treat as absent.
+    if ((out.ads orelse 0.0) == 0.0 and (out.hip orelse 0.0) == 0.0 and (out.inc orelse 0.0) == 0.0) {
+        return .{};
+    }
+    return out;
+}
+
 fn readOrigAltModF32(reg: *const WeaponReg, path: []const u8) ?f32 {
     for (reg.alt_mods[0..reg.alt_mod_count]) |mod_ptr| {
         if (reflect.readOrigF32Path(mod_ptr, path)) |v| return v;
@@ -1105,7 +1179,7 @@ pub fn formatLiveWeaponsJson(
             }
         }
 
-        const has_alt = reg.alt_ffd != 0 or reg.alt_proj != 0 or reg.alt_mod_count > 0;
+        const has_alt = reg.alt_ffd != 0 or reg.alt_proj != 0 or reg.secondary_proj != 0;
         const alt_proj_ptr = if (reg.alt_proj != 0) reg.alt_proj else reg.secondary_proj;
 
         var orig_rof: ?f32 = null;
@@ -1115,12 +1189,22 @@ pub fn formatLiveWeaponsJson(
         var orig_bolt: ?f32 = null;
         var orig_heat: ?f32 = null;
         var orig_heat_drop: ?f32 = null;
+        var orig_heat_delay: ?f32 = null;
+        var orig_auto_repl: ?f32 = null;
+        var orig_recoil_v: ?f32 = null;
+        var orig_recoil_h: ?f32 = null;
+        var orig_spread_ads: ?f32 = null;
+        var orig_spread_hip: ?f32 = null;
+        var orig_spread_inc: ?f32 = null;
         var orig_speed: ?f32 = null;
         var orig_grav: ?f32 = null;
         var orig_drag: ?f32 = null;
         var orig_pellets: ?f32 = null;
         var orig_ttl: ?f32 = null;
         var orig_max_count: ?f32 = null;
+        var orig_veh_det_r: ?f32 = null;
+        var orig_instant_hit: ?bool = null;
+        var orig_bounce: ?f32 = null;
         var orig_br: ?f32 = null;
         var orig_bd: ?f32 = null;
         var orig_bi: ?f32 = null;
@@ -1138,6 +1222,16 @@ pub fn formatLiveWeaponsJson(
         var orig_flame_probe: ?f32 = null;
         var orig_flare_range: ?f32 = null;
         var orig_det_range: ?f32 = null;
+        var orig_med_r: ?f32 = null;
+        var orig_med_spd: ?f32 = null;
+        var orig_ammo_r: ?f32 = null;
+        var orig_ammo_spd: ?f32 = null;
+        var orig_melee_imp: ?f32 = null;
+        var orig_defib_cd: ?f32 = null;
+        var orig_defib_atk: ?f32 = null;
+        var orig_repair_rech: ?f32 = null;
+        var orig_peri_range: ?f32 = null;
+        var orig_peri_spot: ?f32 = null;
         var orig_alt_rof: ?f32 = null;
         var orig_alt_mag: ?f32 = null;
         var orig_alt_bolt: ?f32 = null;
@@ -1160,14 +1254,28 @@ pub fn formatLiveWeaponsJson(
                 orig_bolt = reflect.readOrigF32Path(reg.ffd, "FireLogic.BoltAction.BoltActionTime");
                 orig_heat = reflect.readOrigF32Path(reg.ffd, "OverHeat.HeatPerBullet");
                 orig_heat_drop = reflect.readOrigF32Path(reg.ffd, "OverHeat.HeatDropPerSecond");
+                orig_heat_delay = reflect.readOrigF32Path(reg.ffd, "OverHeat.OverHeatDropDelay");
+                orig_auto_repl = reflect.readOrigF32Path(reg.ffd, "Ammo.AutoReplenishDelay");
                 orig_speed = readOrigSpeedMag(reg.ffd);
                 orig_pellets = reflect.readOrigF32Path(reg.ffd, "Shot.NumberOfBulletsPerShell");
+            }
+            if (reg.sway != 0) {
+                const rec = readOrigRecoil(reg.sway);
+                orig_recoil_v = rec.vertical;
+                orig_recoil_h = rec.horizontal;
+                const sp = readOrigSpread(reg.sway);
+                orig_spread_ads = sp.ads;
+                orig_spread_hip = sp.hip;
+                orig_spread_inc = sp.inc;
             }
             if (reg.proj != 0) {
                 orig_grav = reflect.readOrigF32Path(reg.proj, "Gravity");
                 orig_drag = reflect.readOrigF32Path(reg.proj, "Drag");
                 orig_ttl = reflect.readOrigF32Path(reg.proj, "TimeToLive");
                 orig_max_count = reflect.readOrigF32Path(reg.proj, "MaxCount");
+                orig_veh_det_r = reflect.readOrigF32Path(reg.proj, "VehicleDetonationRadius");
+                orig_instant_hit = reflect.readOrigBoolPath(reg.proj, "InstantHit");
+                orig_bounce = reflect.readOrigF32Path(reg.proj, "CollisionSpeedMultiplier");
                 orig_start_dmg = reflect.readOrigF32Path(reg.proj, "StartDamage");
                 orig_end_dmg = reflect.readOrigF32Path(reg.proj, "EndDamage");
                 orig_falloff_s = reflect.readOrigF32Path(reg.proj, "DamageFalloffStartDistance");
@@ -1178,6 +1286,12 @@ pub fn formatLiveWeaponsJson(
                 orig_flame_aoe_d = reflect.readOrigF32Path(reg.proj, "ImpactFlame.DamageOverTime.AoEDuration");
                 orig_flame_dot = reflect.readOrigF32Path(reg.proj, "ImpactFlame.DamageOverTime.DamageOverTime.DoTTickDamage");
                 orig_flare_range = reflect.readOrigF32Path(reg.proj, "FlareRange");
+                orig_med_r = reflect.readOrigF32Path(reg.proj, "SupplyData.Healing.Radius") orelse
+                    reflect.readOrigF32Path(reg.proj, "Healer.Radius");
+                orig_med_spd = reflect.readOrigF32Path(reg.proj, "SupplyData.Healing.SupplyIncSpeed") orelse
+                    reflect.readOrigF32Path(reg.proj, "Healer.HealthIncSpeed");
+                orig_ammo_r = reflect.readOrigF32Path(reg.proj, "SupplyData.Ammo.Radius");
+                orig_ammo_spd = reflect.readOrigF32Path(reg.proj, "SupplyData.Ammo.SupplyIncSpeed");
             }
             if (reg.expl != 0) {
                 orig_br = reflect.readOrigF32Path(reg.expl, "BlastRadius");
@@ -1187,6 +1301,12 @@ pub fn formatLiveWeaponsJson(
             if (reg.custom_weapon != 0) {
                 orig_flame_probe = reflect.readOrigF32Path(reg.custom_weapon, "FlameProbeInterval");
                 orig_det_range = reflect.readOrigF32Path(reg.custom_weapon, "Range");
+                orig_melee_imp = reflect.readOrigF32Path(reg.custom_weapon, "KillingBlowImpulse");
+                orig_defib_cd = reflect.readOrigF32Path(reg.custom_weapon, "DefibActionCooldownTime");
+                orig_defib_atk = reflect.readOrigF32Path(reg.custom_weapon, "AttackTime");
+                orig_repair_rech = reflect.readOrigF32Path(reg.custom_weapon, "RechargeSpeed");
+                orig_peri_range = reflect.readOrigF32Path(reg.custom_weapon, "Range");
+                orig_peri_spot = reflect.readOrigF32Path(reg.custom_weapon, "TimeObjectIsSpotted");
             }
             if (reg.alt_ffd != 0) {
                 orig_alt_rof = reflect.readOrigF32Path(reg.alt_ffd, "FireLogic.RateOfFire");
@@ -1194,15 +1314,22 @@ pub fn formatLiveWeaponsJson(
                 orig_alt_bolt = reflect.readOrigF32Path(reg.alt_ffd, "FireLogic.BoltAction.BoltActionTime");
                 orig_alt_speed = readOrigSpeedMag(reg.alt_ffd);
             }
-            if (orig_alt_rof == null) orig_alt_rof = readOrigAltModF32(reg, "RateOfFire");
-            if (orig_alt_mag == null) orig_alt_mag = readOrigAltModF32(reg, "MagazineCapacity");
-            if (orig_alt_bolt == null) orig_alt_bolt = readOrigAltModF32(reg, "AltBoltActionTime");
+            if (has_alt) {
+                if (orig_alt_rof == null) orig_alt_rof = readOrigAltModF32(reg, "RateOfFire");
+                if (orig_alt_mag == null) orig_alt_mag = readOrigAltModF32(reg, "MagazineCapacity");
+                if (orig_alt_bolt == null) orig_alt_bolt = readOrigAltModF32(reg, "AltBoltActionTime");
+            }
             if (alt_proj_ptr != 0) {
                 orig_alt_grav = reflect.readOrigF32Path(alt_proj_ptr, "Gravity");
                 orig_alt_dmg = reflect.readOrigF32Path(alt_proj_ptr, "StartDamage");
             }
         }
 
+        const has_expl = if (read_live_orig)
+            (reg.expl != 0 and ((orig_bd orelse 0.0) > 0.01 or (orig_br orelse 0.0) > 0.5)) or
+                reg.alt_expl != 0 or reg.secondary_expl != 0
+        else
+            reg.expl != 0 or reg.alt_expl != 0 or reg.secondary_expl != 0;
         const has_overheat = (orig_heat != null and orig_heat.? > 0.0) or
             std.ascii.findIgnoreCase(reg.proj_type.slice(), "Flame") != null;
         const has_bolt = orig_bolt != null and orig_bolt.? > 0.01;
@@ -1210,6 +1337,10 @@ pub fn formatLiveWeaponsJson(
             std.ascii.findIgnoreCase(reg.proj_type.slice(), "Flame") != null;
         const has_flare = orig_flare_range != null or
             std.ascii.findIgnoreCase(reg.proj_type.slice(), "Flare") != null;
+        const has_sway = if (read_live_orig)
+            orig_recoil_v != null or orig_recoil_h != null or orig_spread_ads != null or orig_spread_hip != null
+        else
+            reg.sway != 0;
 
         j.raw("{\"id\":");
         j.str(reg.leaf.slice());
@@ -1234,7 +1365,7 @@ pub fn formatLiveWeaponsJson(
         j.raw(",\"shared_expl\":");
         j.uint(shared_expl);
         j.raw(",\"caps\":{\"has_expl\":");
-        j.boolean(reg.expl != 0 or reg.alt_expl != 0 or reg.secondary_expl != 0);
+        j.boolean(has_expl);
         j.raw(",\"has_overheat\":");
         j.boolean(has_overheat);
         j.raw(",\"has_bolt\":");
@@ -1249,6 +1380,8 @@ pub fn formatLiveWeaponsJson(
         j.boolean(has_flare);
         j.raw(",\"has_support_req\":");
         j.boolean(orig_support_req orelse false);
+        j.raw(",\"has_sway\":");
+        j.boolean(has_sway);
         j.raw("},\"orig\":{");
 
         var first_orig = true;
@@ -1259,12 +1392,22 @@ pub fn formatLiveWeaponsJson(
         j.optFloatField(&first_orig, "bolt_time", orig_bolt);
         j.optFloatField(&first_orig, "heat_per_bullet", orig_heat);
         j.optFloatField(&first_orig, "heat_drop", orig_heat_drop);
+        j.optFloatField(&first_orig, "heat_delay", orig_heat_delay);
+        j.optFloatField(&first_orig, "auto_replenish", orig_auto_repl);
+        j.optFloatField(&first_orig, "recoil_v", orig_recoil_v);
+        j.optFloatField(&first_orig, "recoil_h", orig_recoil_h);
+        j.optFloatField(&first_orig, "spread_ads", orig_spread_ads);
+        j.optFloatField(&first_orig, "spread_hip", orig_spread_hip);
+        j.optFloatField(&first_orig, "spread_inc", orig_spread_inc);
         j.optFloatField(&first_orig, "speed", orig_speed);
         j.optFloatField(&first_orig, "gravity", orig_grav);
         j.optFloatField(&first_orig, "drag", orig_drag);
         j.optFloatField(&first_orig, "pellets", orig_pellets);
         j.optFloatField(&first_orig, "ttl", orig_ttl);
         j.optFloatField(&first_orig, "max_count", orig_max_count);
+        j.optFloatField(&first_orig, "veh_det_radius", orig_veh_det_r);
+        j.optBoolField(&first_orig, "instant_hit", orig_instant_hit);
+        j.optFloatField(&first_orig, "bounce", orig_bounce);
         j.optFloatField(&first_orig, "blast_radius", orig_br);
         j.optFloatField(&first_orig, "blast_damage", orig_bd);
         j.optFloatField(&first_orig, "blast_impulse", orig_bi);
@@ -1282,6 +1425,16 @@ pub fn formatLiveWeaponsJson(
         j.optFloatField(&first_orig, "flame_probe_interval", orig_flame_probe);
         j.optFloatField(&first_orig, "flare_range", orig_flare_range);
         j.optFloatField(&first_orig, "detonate_range", orig_det_range);
+        j.optFloatField(&first_orig, "med_radius", orig_med_r);
+        j.optFloatField(&first_orig, "med_speed", orig_med_spd);
+        j.optFloatField(&first_orig, "ammo_radius", orig_ammo_r);
+        j.optFloatField(&first_orig, "ammo_speed", orig_ammo_spd);
+        j.optFloatField(&first_orig, "melee_impulse", orig_melee_imp);
+        j.optFloatField(&first_orig, "defib_cd", orig_defib_cd);
+        j.optFloatField(&first_orig, "defib_atk", orig_defib_atk);
+        j.optFloatField(&first_orig, "repair_recharge", orig_repair_rech);
+        j.optFloatField(&first_orig, "periscope_range", orig_peri_range);
+        j.optFloatField(&first_orig, "periscope_spot_time", orig_peri_spot);
         j.optFloatField(&first_orig, "alt_rof", orig_alt_rof);
         j.optFloatField(&first_orig, "alt_mag", orig_alt_mag);
         j.optFloatField(&first_orig, "alt_bolt", orig_alt_bolt);
@@ -1301,7 +1454,7 @@ pub fn formatLiveWeaponsJson(
 }
 
 fn flushLiveWeaponsExport(now: u64, force: bool) void {
-    if (state.alpha_client or live_json_path[0] == 0 or live_json_tmp_path[0] == 0) return;
+    if (isRemoteClientMode(now) or live_json_path[0] == 0 or live_json_tmp_path[0] == 0) return;
     if (!@atomicLoad(bool, &live_export_dirty, .acquire)) return;
     if (!force and now < live_export_next_ms) return;
     @atomicStore(bool, &live_export_dirty, false, .release);
@@ -1347,7 +1500,7 @@ inline fn currentClientLevel() Addr {
 /// Ensures that whether `clientWeaponCreated` or `clientSyncThread` observes a map change first,
 /// the old map's snapshots are cleared BEFORE any new-map weapon registers its stock values.
 fn syncClientWorldLocked() ?Addr {
-    if (!state.alpha_client) return null;
+    if (!isRemoteClientMode(w.GetTickCount64())) return null;
     const level = currentClientLevel();
     if (level == @atomicLoad(Addr, &client_last_level, .acquire)) return null;
     @atomicStore(Addr, &client_last_level, level, .release);
@@ -1360,7 +1513,7 @@ fn syncClientWorldLocked() ?Addr {
 }
 
 fn checkClientWorldChange() void {
-    if (!tuning_initialized or !state.alpha_client) return;
+    if (!tuning_initialized or !isRemoteClientMode(w.GetTickCount64())) return;
     if (currentClientLevel() == @atomicLoad(Addr, &client_last_level, .acquire)) return;
     var changed_level: ?Addr = null;
     {
@@ -1430,6 +1583,7 @@ pub fn poll(now: u64, force: bool) void {
 
 pub fn worldReset() void {
     if (!tuning_initialized) return;
+    @atomicStore(Addr, &client_last_level, currentClientLevel(), .release);
     w.AcquireSRWLockExclusive(&tuning_lock);
     shadow.resetWorld();
     reflect.snapshots.resetWorld();
@@ -1530,7 +1684,7 @@ pub fn registerWeaponSlot(path_opt: ?[]const u8, unlock_asset: Addr, sw_data: Ad
     if (!tuning_initialized or (wfd_in == 0 and sw_data == 0 and unlock_asset == 0)) return;
 
     // Fast path: check deduplication BEFORE issuing ReadProcessMemory calls for sub-objects or weapon names.
-    const client_world_same = !state.alpha_client or
+    const client_world_same = !isRemoteClientMode(w.GetTickCount64()) or
         currentClientLevel() == @atomicLoad(Addr, &client_last_level, .acquire);
     if (client_world_same and (wfd_in != 0 or sw_data != 0)) {
         w.AcquireSRWLockShared(&tuning_lock);
@@ -1868,17 +2022,39 @@ pub fn installClientWeaponHook(host: Addr) bool {
     return ok;
 }
 
-/// Lightweight sync thread for `UseDedicatedServer=1` local client (`ALPHA_CLIENT`).
+/// Lightweight sync thread for both explicit LAN clients (`ALPHA_CLIENT`) AND the main game
+/// window process (`UseDedicatedServer=1`, which starts as Solo in the menu and later stops its
+/// local `a5Tick` when joining the local dedicated server).
 /// Watches `bf1bot_panel.shm::tuning_version`, `bf1bot_tuning.cfg` mtime, and `ClientGameContext->level`.
 fn clientSyncThread(_: ?*anyopaque) callconv(.winapi) w.DWORD {
     var last_shm_ver: i32 = -1;
     var panel_view: ?*const shm.T5Panel = null;
+    var was_remote = state.alpha_client;
 
-    log.plog("alpha5 client tuning sync active", .{});
-    checkClientWorldChange();
-    poll(w.GetTickCount64(), true);
+    log.plog("alpha5 client tuning sync active alpha_client={d}", .{@intFromBool(state.alpha_client)});
+    if (state.alpha_client) {
+        checkClientWorldChange();
+        poll(w.GetTickCount64(), true);
+    }
 
     while (true) {
+        const now = w.GetTickCount64();
+        const remote = isRemoteClientMode(now);
+        if (!remote) {
+            // Local solo/menu server (`a5Tick`) owns tuning polling & world resets right now.
+            // Release any prior dedicated-server SHM mapping so the next match opens the fresh file.
+            if (panel_view) |pv| {
+                _ = w.UnmapViewOfFile(@ptrCast(pv));
+                panel_view = null;
+                last_shm_ver = -1;
+            }
+            // Keep `client_last_level` fresh so transitioning to a dedicated server detects level changes accurately.
+            @atomicStore(Addr, &client_last_level, currentClientLevel(), .release);
+            was_remote = false;
+            w.Sleep(250);
+            continue;
+        }
+
         if (panel_view == null) {
             if (server.panelPath()) |spath| {
                 const disk = w.CreateFileW(
@@ -1906,7 +2082,8 @@ fn clientSyncThread(_: ?*anyopaque) callconv(.winapi) w.DWORD {
         // Synchronize client map change (coordinated with `clientWeaponCreated` via `client_last_level`).
         checkClientWorldChange();
 
-        var force = false;
+        var force = !was_remote;
+        was_remote = true;
         if (panel_view) |p| {
             if (@atomicLoad(u32, &p.signature, .acquire) == shm.SHM_SIGNATURE) {
                 const ver = @atomicLoad(i32, &p.tuning_version, .acquire);
@@ -1916,23 +2093,36 @@ fn clientSyncThread(_: ?*anyopaque) callconv(.winapi) w.DWORD {
                 }
             }
         }
-        poll(w.GetTickCount64(), force);
+        poll(now, force);
         syncLocalClientWeapons();
         w.Sleep(250);
     }
 }
 
-pub fn clientStart(host: Addr) void {
+/// Installs the client weapon hook and starts the client sync thread (safe to call once per non-server process).
+pub fn startClientSync(host: Addr) void {
     init(host);
     @atomicStore(Addr, &client_host_base, host, .release);
     @atomicStore(Addr, &client_last_level, currentClientLevel(), .release);
     const hooked = installClientWeaponHook(host);
-    const th = w.CreateThread(null, 0, clientSyncThread, null, 0, null);
-    if (th) |h| _ = w.CloseHandle(h);
+    var started_thread = false;
+    if (@cmpxchgStrong(i32, &client_sync_started, 0, 1, .acq_rel, .monotonic) == null) {
+        const th = w.CreateThread(null, 0, clientSyncThread, null, 0, null);
+        if (th) |h| {
+            _ = w.CloseHandle(h);
+            started_thread = true;
+        } else {
+            @atomicStore(i32, &client_sync_started, 0, .release);
+        }
+    }
     log.plog("alpha5 client tuning ready weapon_hook={d} sync_thread={d}", .{
         @intFromBool(hooked),
-        @intFromBool(th != null),
+        @intFromBool(started_thread),
     });
+}
+
+pub fn clientStart(host: Addr) void {
+    startClientSync(host);
 }
 
 // ---- Host Unit Tests ----
@@ -1949,6 +2139,7 @@ test "splitWeaponPath and weaponMatchRank precedence + U_ normalization" {
     try std.testing.expectEqual(@as(u8, 3), weaponMatchRank(p1.leaf, p1.family, "U_MP18_Factory"));
     try std.testing.expectEqual(@as(u8, 3), weaponMatchRank(p2.leaf, p2.family, "U_MP18_Factory"));
     try std.testing.expectEqual(@as(u8, 3), weaponMatchRank(p1.leaf, p1.family, "MP18_Factory"));
+    try std.testing.expectEqual(@as(u8, 3), weaponMatchRank("BrowningM1917_Suppression", "BrowningM1917", "U_BrowningM1917_Wep_Suppression"));
     try std.testing.expectEqual(@as(u8, 2), weaponMatchRank(p1.leaf, p1.family, "MP18"));
     try std.testing.expectEqual(@as(u8, 1), weaponMatchRank(p1.leaf, p1.family, "*"));
     try std.testing.expectEqual(@as(u8, 0), weaponMatchRank(p1.leaf, p1.family, "Hellriegel"));

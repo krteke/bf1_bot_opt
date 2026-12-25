@@ -672,8 +672,15 @@
         {const profile = $derived(selectedInfo.profile)}
         {const liveWeapon = $derived(selectedInfo.live)}
         {const target = $derived(selectedWeapon.target)}
-        {const primarySpecials = $derived(profile.specialFields.filter((sf) => sf.group !== 'alt'))}
-        {const altSpecials = $derived(profile.specialFields.filter((sf) => sf.group === 'alt'))}
+        {const visibleSpecials = $derived(
+          profile.specialFields.filter((sf) => {
+            if (!liveWeapon || liveWeapon.caps.has_sway === undefined || !sf.liveOrigKey) return true;
+            if (liveWeapon.orig[sf.liveOrigKey] !== undefined) return true;
+            return findManagedFieldRule(tuning.fields, target, sf) !== undefined;
+          }),
+        )}
+        {const primarySpecials = $derived(visibleSpecials.filter((sf) => sf.group !== 'alt'))}
+        {const altSpecials = $derived(visibleSpecials.filter((sf) => sf.group === 'alt'))}
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           <!-- Left Master List -->
           <aside class="lg:col-span-4 xl:col-span-3 bf-card p-3 space-y-2">
@@ -854,10 +861,20 @@
                     {const existing = $derived(findManagedFieldRule(tuning.fields, target, sf))}
                     {#if sf.kind === 'bool_toggle'}
                       {const isOn = $derived(existing !== undefined && Math.abs(existing.value - (sf.onValue ?? 1)) < 1e-4)}
+                      {const liveBoolVal = $derived(
+                        sf.liveOrigKey && liveWeapon
+                          ? (liveWeapon.orig[sf.liveOrigKey] as boolean | undefined)
+                          : undefined,
+                      )}
                       <div class="bf-surface px-3.5 py-3 flex items-center justify-between gap-3 {isOn ? 'bf-dirty' : ''}">
                         <div class="min-w-0">
                           <div class="text-[13px] font-medium text-bf-text">{sf.label}</div>
                           <div class="text-[11px] text-bf-muted font-mono truncate mt-0.5">{sf.desc}</div>
+                          {#if liveBoolVal !== undefined}
+                            <div class="text-[11px] font-mono mt-0.5 {isOn ? 'text-bf-ok' : 'text-bf-info/85'}">
+                              局内原版: {liveBoolVal ? '开启 (1)' : '关闭 (0)'}{isOn ? ` → ${sf.onValue ?? 1}` : ''}
+                            </div>
+                          {/if}
                         </div>
                         <ToggleSwitch
                           checked={isOn}

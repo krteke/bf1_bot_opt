@@ -343,6 +343,7 @@ export interface LiveWeaponCaps {
   has_impact_flame: boolean;
   has_flare: boolean;
   has_support_req: boolean;
+  has_sway?: boolean;
 }
 
 export interface LiveWeaponOrig {
@@ -353,12 +354,22 @@ export interface LiveWeaponOrig {
   bolt_time?: number;
   heat_per_bullet?: number;
   heat_drop?: number;
+  heat_delay?: number;
+  auto_replenish?: number;
+  recoil_v?: number;
+  recoil_h?: number;
+  spread_ads?: number;
+  spread_hip?: number;
+  spread_inc?: number;
   speed?: number;
   gravity?: number;
   drag?: number;
   pellets?: number;
   ttl?: number;
   max_count?: number;
+  veh_det_radius?: number;
+  instant_hit?: boolean;
+  bounce?: number;
   blast_radius?: number;
   blast_damage?: number;
   blast_impulse?: number;
@@ -376,6 +387,16 @@ export interface LiveWeaponOrig {
   flame_probe_interval?: number;
   flare_range?: number;
   detonate_range?: number;
+  med_radius?: number;
+  med_speed?: number;
+  ammo_radius?: number;
+  ammo_speed?: number;
+  melee_impulse?: number;
+  defib_cd?: number;
+  defib_atk?: number;
+  repair_recharge?: number;
+  periscope_range?: number;
+  periscope_spot_time?: number;
   alt_rof?: number;
   alt_mag?: number;
   alt_bolt?: number;

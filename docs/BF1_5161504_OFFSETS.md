@@ -141,15 +141,17 @@
 - `+0x2bc`: `UsePrimaryAmmo`（`Boolean`），`+0x2bd`: `UnlimitedAmmoForAI`（`Boolean`）
 
 ### 2.5 `GunSwayData`（`0x3e8fd30`，`size=0x3f0`）
-- `+0x10`: `Dispersion` 数组（`GunSwayDispersionData`，步长 `0x18`：`+0x00 MinAngle`, `+0x04 MaxAngle`, `+0x08 IncreasePerShot`, `+0x0c DecreasePerSecond`, `+0x10 NoFireDecreasePerSecond`, `+0x14 NoFireTimeThreshold`）
-- `+0x18`: `Recoil` 数组（`GunSwayRecoilData`，步长 `0x18`：`+0x00 RecoilAmplitudeMax`, `+0x04 RecoilAmplitudeIncPerShot`, `+0x08 HorizontalRecoilAmplitudeIncPerShotMin`, `+0x0c HorizontalRecoilAmplitudeIncPerShotMax`, `+0x10 HorizontalRecoilAmplitudeMax`, `+0x14 RecoilAmplitudeDecreaseFactor`）
-- `+0x38`: `Stand`（`GunSwayStandData`，`size=0xf0`：`+0x00 NoZoom`, `+0x78 Zoom`，二者为 `GunSwayBaseMoveJumpData` `size=0x78`：`+0x00 BaseValue`, `+0x18 Moving`, `+0x30 Jumping`, `+0x48 Sprinting`, `+0x60 Recoil`）
-- `+0x128`: `Crouch`（`GunSwayCrouchProneData`，`size=0x90`：`+0x00 NoZoom`, `+0x48 Zoom`，二者为 `GunSwayBaseMoveData` `size=0x48`：`+0x00 BaseValue`, `+0x18 Moving`, `+0x30 Recoil`）
-- `+0x1b8`: `Prone`（同 `GunSwayCrouchProneData`）
+- **运行时实际消费路径（经 `0x1413bf800` 与 `0x1413c4997` 反汇编实证）**：引擎运行时**直接读取平坦数组 `Dispersion[]` (`+0x10`) 与 `Recoil[]` (`+0x18`)** 以及压制修正数组（`+0x28` / `+0x30`），不读取编辑器内联 `Stand`/`Crouch`/`Prone` 结构体；`FirstShot*Multiplier` 是在 `Dispersion[]`/`Recoil[]` 基础值上相乘，缩放数组本身时**不得重复缩放** `FirstShot*Multiplier`（否则首枪变为 `mult²`）。
+- `+0x10`: **`Dispersion`** 数组（`GunSwayDispersionData`，步长 `0x18`，索引 `(stance*2 + isZoomed)*4 + moveState`，共 24 项：`[0]` 站立腰射静止、`[4]` 站立开镜静止；字段 `+0x00 MinAngle`, `+0x04 MaxAngle`, `+0x08 IncreasePerShot`, `+0x0c DecreasePerSecond`, `+0x10 NoFireDecreasePerSecond`, `+0x14 NoFireTimeThreshold`）
+- `+0x18`: **`Recoil`** 数组（`GunSwayRecoilData`，步长 `0x18`，索引 `stance*2 + isZoomed`，共 6 项：`[0]` 站立腰射、`[1]` 站立开镜；字段 `+0x00 RecoilAmplitudeMax`, `+0x04 RecoilAmplitudeIncPerShot`, `+0x08 HorizontalRecoilAmplitudeIncPerShotMin`, `+0x0c HorizontalRecoilAmplitudeIncPerShotMax`, `+0x10 HorizontalRecoilAmplitudeMax`, `+0x14 RecoilAmplitudeDecreaseFactor`）
+- `+0x28`: `SuppressionDispersionModifiers` 数组（步长 `0x18`），`+0x30`: `SuppressionRecoilModifiers` 数组（步长 `0x14`，5 个浮点，见 `0x1413c4a0e`）
+- `+0x38`: `Stand`（`GunSwayStandData`，编辑器编译源）、`+0x128`: `Crouch`、`+0x1b8`: `Prone`
+- `+0x3c0`: `ModifierUnlocks` 数组（`GunSwayModifierData*`，运行时以乘法叠加在 `Dispersion[]`/`Recoil[]` 上）
 - `+0x3c8`: `ShootingRecoilDecreaseScale`（`Float32`）
 - `+0x3cc`: `FirstShotNoZoomDispersionMultiplier`（`Float32`）
 - `+0x3d0`: `FirstShotZoomDispersionMultiplier`（`Float32`）
 - `+0x3d4`: `FirstShotRecoilMultiplier`（`Float32`）
+- `+0x3e0`: `CameraRecoil`（`CameraRecoilData*`：`+0x10 SpringConstant`, `+0x14 SpringDamping`, `+0x18 SpringMinThresholdAngle`）
 
 ### 2.6 `ProjectileEntityData` 全量 14 个子类（含火焰/手雷/信号枪/导弹/布设物/补给球）
 

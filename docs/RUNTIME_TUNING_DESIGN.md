@@ -75,11 +75,11 @@
 - **零侵入式 Shadow Copy 池**：
   - 当某把武器在真人与人机侧存在参数差异（`human_only` / `bot_only` / `split`，含 `WeaponFiringData` / `FiringFunctionData` / `GunSwayData` 反射字段规则）时，原版 EBX 对象保持纯净不改，按需从懒分配的 `VirtualAlloc` 池（最多 96 把武器 × 2 侧 = 192 个 `ShadowBundle`）克隆 `WeaponFiringData`、`FiringFunctionData`、`GunSwayData` 及其 3 个前缀计数数组（`ReloadInfoArray`、`GunSwayData.Dispersion`、`GunSwayData.Recoil`）。
   - 克隆体 `m_refCnt` 写入高哨兵值 `0x10000000` 防止意外 `Release()`；经反汇编实证 `~WeaponFiring` (`0x1ad88d0`) 与 `~GunSway` (`0x1417b00`) 均不释放数据指针；网络幽灵 `ProjectileEntityData` / `ExplosionEntityData` 绝不克隆，保持指向原版资产。
-  - 更新已绑定副本时经由临时 `scratch_bundle` 重定位内部指针后再覆写，避免并发读取线程观测到撕裂指针；修改副本走 `patchPathDirect` / `patchFloatAddrDirect`，不消耗全局 4096 槽位的 `SnapshotStore`。
+  - 更新已绑定副本时经由临时 `scratch_bundle` 重定位内部指针后再覆写，避免并发读取线程观测到撕裂指针；修改副本走 `patchPathDirect` / `patchFloatAddrDirect`，不消耗全局 32768 槽位的 `SnapshotStore`。
   - 当规则为 `both` 且无分流需求时自动回退到零拷贝原地快照修改，实现 0 额外内存与指针绑定开销。
-- **双端实例绑定（Solo + `UseDedicatedServer=1` 本机双开）**：
+- **双端实例绑定（Solo + `UseDedicatedServer=1` 本机双开 + LAN 客户端）**：
   - **服务端**（`sight.zig:inventory`）：遍历每个真人与人机的 `ServerSoldierWeapon`（`+0x288 -> +0x2F0`），按 `bot < 0` 绑定对应侧 `ShadowBundle`（或纯净原版）。
-  - **客户端**（`tuning.zig:syncLocalClientWeapons`，在 Solo 的 `t5PollRoster` 与 `ALPHA_CLIENT` 的 `clientSyncThread` 中运行）：通过 `getLocalClientPlayer() -> WeakPtr(+0x1D28) -> ClientSoldierWeaponsComponent(+0x698) -> +0x8A8..+0x8B0` 扫描本地玩家全部 `ClientSoldierWeapon`，同步重绑定 `m_predictedFiring (+0x4A48)`、`m_correctedFiring (+0x4A50)` 与 `ReplicatedFiring->GunSway (+0x4A38 -> +0x1D8)`。
+  - **客户端**（`tuning.zig:syncLocalClientWeapons`）：所有非 `-server` 进程（包括 `UseDedicatedServer=1` 下最初以 Solo 身份启动、随后连入本地独立服并停止本地 `a5Tick` 的主游戏窗口进程，以及显式 `-Client.ServerIp` LAN 客户端）统一启动 `clientSyncThread`。当检测到本地 `a5Tick` 静默超过 2.5s 时自动接管为客户端同步模式：监听 `bf1bot_panel.shm::tuning_version` 与 `bf1bot_tuning.cfg` 变更、检测 `ClientGameContext+0x30` 换图，并通过 `getLocalClientPlayer() -> WeakPtr(+0x1D28) -> ClientSoldierWeaponsComponent(+0x698) -> +0x8A8..+0x8B0` 绑定本地玩家的 `m_predictedFiring (+0x4A48)`、`m_correctedFiring (+0x4A50)` 与 `ReplicatedFiring->GunSway (+0x4A38 -> +0x1D8)`，确保后坐力、散布、换弹、射速与 Shadow Copy 在客户端 100% 同步生效。
   - 每个 `WeaponFiring*` 绑定时原子更新 `+0x130` (`WeaponFiringData*`)、`+0x138` (`AmmoConfigData*`) 与 `GunSway` 的 `+0x08`/`+0x110`，并同步刷新 `WeaponFiring` 构造期缓存的射速间隔（`+0x1F4`/`+0x1F8`）、补给延迟（`+0x1D0`）与过热参数（`+0x2A4..+0x2B8`）。
 - **当前弹匣与备弹即时刷新**：
   - 当 `MagazineCapacity` / `NumberOfMagazines` 相对上次绑定值发生变化时，按比例即时刷新 `WeaponFiring+0x220` (`m_projectilesLoaded`) 与 `+0x224` (`m_projectilesInMagazines`)：扩容时满弹匣保留 `+1` 上膛弹、半弹匣按比例放大，缩容或还原原版时自动截断回上限，负值无限备弹保持不变；容量未变时绝不误补已射出子弹。
@@ -112,7 +112,7 @@
 ## 5. 实施进度与后续路线图
 
 ### 已完成
-- **✅ Phase 1（基础底座 + 反射 + 双端同步）**：`tuning_reflect.zig` 反射与 4096 槽位原值快照表、`shared/shm.zig` 尾部扩展（`0x828` 起）、`a5Hit` 与 `ServerExplosionEntity::detonate` 真人/人机隔离、`a5_client_weapon` + `clientSyncThread` 本机双开同步、`bf1bot_tuning.cfg` 原子存储与回滚。
+- **✅ Phase 1（基础底座 + 反射 + 双端同步）**：`tuning_reflect.zig` 反射与 32768 槽位原值快照表、`shared/shm.zig` 尾部扩展（`0x828` 起）、`a5Hit` 与 `ServerExplosionEntity::detonate` 真人/人机隔离、`a5_client_weapon` + `clientSyncThread` 本机双开同步、`bf1bot_tuning.cfg` 原子存储与回滚。
 - **✅ Phase A + Phase B（现代化前端 + 特殊武器深度扩展）**：Svelte 5 + Tailwind CSS v4 面板与 11 类武器分型工作台、`WeaponModifierData[]` 双模式遍历与 `CloneWeapon` 全槽位注册、11 个 `TuningRoot` 根对象、`bf1bot_weapons_live.json` + `GET /api/weapons/live` 局内自省（原版值 → 调后值预览 + 共享资产警示）。
 - **✅ Phase 2（武器性能「真人 vs 人机」完全隔离 + 运行态即时刷新）**：`tuning_shadow.zig` Shadow Copy 管理器（克隆 `WeaponFiringData`/`FiringFunctionData`/`GunSwayData` 与 3 个前缀数组，双端绑定 `ServerSoldierWeapon` 与本地 `ClientSoldierWeapon`）、支持 `both / human_only / bot_only / split` 的 `bf1bot_tuning.cfg` v2 与面板双栏控制、`WeaponFiring` 缓存射速/过热/补给参数及 `m_projectilesLoaded`/`m_projectilesInMagazines` 即时刷新。
 

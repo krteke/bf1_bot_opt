@@ -107,7 +107,7 @@ pub fn memReadable(addr: Addr, size: usize) bool {
 // ---- Lossless Original-Value Snapshot Store ----
 
 pub const SnapshotStore = struct {
-    pub const CAP: usize = 4096;
+    pub const CAP: usize = 32768;
     const MASK: usize = CAP - 1;
 
     pub const Entry = struct {
