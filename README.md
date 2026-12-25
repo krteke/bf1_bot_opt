@@ -1,6 +1,6 @@
 # BF1BOT Linux / Proton Edition
 
-**本仓库基于 [bf1_bot-Optimize](https://github.com/siilm/bf1_bot-Optimize)**，在此基础上进行了 Linux / Proton 适配、Zig 重写与现代化前端重构。
+**本仓库基于 [bf1_bot-Optimize](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize)**，在此基础上进行了 Linux / Proton 适配、Zig 重写与现代化前端重构。
 
 面向 **Linux / Proton**（如 `proton-cachyos-slr`）的《战地 1》（Build `5161504` / `bf1_no_drm.exe`）+ **MSK Alpha `v0.5` / `v0.5.1`** 整合仓库，采用 **Zig 0.17+** 统一构建体系，只产出两个核心文件：
 
@@ -107,5 +107,5 @@ docs/
 
 ## 致谢
 
-- 上游项目 [bf1_bot-Optimize](https://github.com/siilm/bf1_bot-Optimize) 及 MSK 离线机器人模组作者 `Misaka_Mikoto_01`
+- 上游项目 [bf1_bot-Optimize](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize) 及 MSK 离线机器人模组作者 `Misaka_Mikoto_01`
 - 内嵌 [MinHook](https://github.com/TsudaKageyu/minhook)

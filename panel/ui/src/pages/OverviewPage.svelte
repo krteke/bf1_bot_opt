@@ -229,7 +229,7 @@
       {#if !store.livePanel.online}
         <div class="flex-1 flex items-center justify-center text-center py-6 px-4 rounded-lg bg-[#0d1117] border border-dashed border-white/8">
           <p class="text-xs text-bf-muted max-w-md leading-relaxed">
-            启动独立服 (<code class="font-mono text-bf-text">-server</code>) 后，面板通过 <code class="font-mono text-bf-text">bf1bot_panel.shm</code> 实时同步在线玩家，并提供换边、固定武器让位、换座 (1–8) 与巨兽控制。
+            启动独立服 (<code class="font-mono text-bf-text">-server</code>) 后，面板通过 <code class="font-mono text-bf-text">bf1bot_panel.shm</code> 实时同步在线玩家，并提供换边 (F10)、固定武器让位 (长按 E)、换座 (F1–F8)、登乘巨兽 (F9) 与召唤己方/敌方巨兽 (Alt+B / Alt+Shift+B)。
           </p>
         </div>
       {:else}
@@ -278,6 +278,22 @@
                       class="px-2.5 py-1 rounded text-[11px] bg-white/6 hover:bg-white/12 text-bf-text border border-white/10 cursor-pointer"
                     >
                       固定武器让位
+                    </button>
+                  {/if}
+                  {#if fl.behemoth_summon}
+                    <button
+                      type="button"
+                      onclick={() => sendLiveAction(pl.slot, pl.ticket, 14)}
+                      class="px-2.5 py-1 rounded text-[11px] font-medium bg-bf-brass/18 hover:bg-bf-brass/28 text-bf-brass-bright border border-bf-brass/35 cursor-pointer"
+                    >
+                      召唤己方巨兽 (Alt+B)
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => sendLiveAction(pl.slot, pl.ticket, 15)}
+                      class="px-2.5 py-1 rounded text-[11px] font-medium bg-bf-danger/15 hover:bg-bf-danger/25 text-bf-danger border border-bf-danger/35 cursor-pointer"
+                    >
+                      召唤敌方巨兽 (Alt+Shift+B)
                     </button>
                   {/if}
                   {#if fl.behemoth && pl.deployed && !pl.mounted}

@@ -16,6 +16,7 @@ const server = @import("server.zig");
 const sight = @import("sight.zig");
 const rules = @import("rules.zig");
 const tuning = @import("tuning.zig");
+const behemoth = @import("behemoth.zig");
 const Addr = mem.Addr;
 
 threadlocal var a5_before: f32 = 0;
@@ -378,9 +379,14 @@ pub fn a5HostStart(mod: Addr, host: Addr, file: [*:0]const w.WCHAR) bool {
 
     _ = tuning.installDetonateHook(host, sight.a5_smoke_ready);
 
+    const behemoth_summon_ok = behemoth.init(host);
+
     tuning.init(host);
     tuning.installServerPhase3Hooks(host);
-    if (!state.alpha_server) tuning.startClientSync(host);
+    if (!state.alpha_server) {
+        tuning.startClientSync(host);
+        server.startLocalControlsWatcher();
+    }
 
     rules.t5_features = (if (damage) rules.T5_HIT else 0) |
         (if (aim) rules.T5_SIGHT else 0) |
@@ -392,13 +398,14 @@ pub fn a5HostStart(mod: Addr, host: Addr, file: [*:0]const w.WCHAR) bool {
     tuning.poll(w.GetTickCount64(), true);
 
     log.plog(
-        "alpha5 host roster=1 damage={d} aim={d} seats={d} panel={d} giant={d} loadout={d} cavalry={d} vehicles={d} names={d} smoke={d} reaction={d} team_hook={d} smoke_hook={d} tuning_hook={d} p3_hooks={d}/{d}/{d}/{d}",
+        "alpha5 host roster=1 damage={d} aim={d} seats={d} panel={d} giant={d} summon={d} loadout={d} cavalry={d} vehicles={d} names={d} smoke={d} reaction={d} team_hook={d} smoke_hook={d} tuning_hook={d} p3_hooks={d}/{d}/{d}/{d}",
         .{
             @intFromBool(damage),
             @intFromBool(aim),
             @intFromBool((priority.t5_priority & priority.T5_SEATS) != 0),
             @intFromBool(server.t5_panel != null),
             @intFromBool(priority.a5_dismount != null and (priority.t5_priority & priority.T5_SEATS) != 0),
+            @intFromBool(behemoth_summon_ok),
             @intFromBool(loadout.t5_loadout_ready),
             @intFromBool(aim),
             @intFromBool(vehicles_ok),

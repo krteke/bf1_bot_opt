@@ -12,6 +12,7 @@ const vehicles = @import("vehicles.zig");
 const loadout = @import("loadout.zig");
 const rules = @import("rules.zig");
 const server = @import("server.zig");
+const behemoth = @import("behemoth.zig");
 const Addr = mem.Addr;
 
 pub const T5_SEATS: u32 = 1;
@@ -574,6 +575,7 @@ pub fn t5MeasureGap(start: i64, tid: w.DWORD) void {
 
 var solo_f10_held: bool = false;
 var solo_f9_toggle: bool = false;
+var solo_b_held: bool = false;
 
 pub fn t5HandleRoster(manager: Addr, slots: Addr, count: u32) void {
     const now = w.GetTickCount64();
@@ -584,7 +586,7 @@ pub fn t5HandleRoster(manager: Addr, slots: Addr, count: u32) void {
         server.t5ServerInput(slots, count, now);
         return;
     }
-    if ((t5_priority & (T5_SEATS | T5_TEAMS)) == 0 and !t5_fixed_yield) return;
+    if ((t5_priority & (T5_SEATS | T5_TEAMS)) == 0 and !t5_fixed_yield and !behemoth.isReady()) return;
 
     const local = t5_human;
     const slot = t5_local_slot;
@@ -594,6 +596,7 @@ pub fn t5HandleRoster(manager: Addr, slots: Addr, count: u32) void {
         !t5PlayerView(local, &live) or live.slot != slot)
     {
         t5_swap = .{};
+        solo_b_held = false;
         t5Vacancy(0, 0, now);
         _ = state.seatKeys(0);
         return;
@@ -603,6 +606,15 @@ pub fn t5HandleRoster(manager: Addr, slots: Addr, count: u32) void {
     const body = live.body;
     if (vehicle == body) vehicle = 0;
     rules.t5RequestFixed(local, if (vehicle != 0) 0 else body, live.team, now);
+
+    const b_down = behemoth.isReady() and state.seatInputFocused() and state.keyDown('B');
+    const b_edge = b_down and !solo_b_held;
+    solo_b_held = b_down;
+    if (b_edge and state.playingTeam(live.team) and state.keyDown(w.VK_MENU) and !state.keyDown(w.VK_CONTROL)) {
+        const target_team = if (state.keyDown(w.VK_SHIFT)) 3 - live.team else live.team;
+        _ = behemoth.summonForTeam(target_team, now);
+        return;
+    }
 
     const down = (t5_priority & T5_TEAMS) != 0 and state.seatInputFocused() and state.keyDown(w.VK_F10) and
         !state.keyDown(w.VK_MENU) and !state.keyDown(w.VK_CONTROL) and !state.keyDown(w.VK_SHIFT);

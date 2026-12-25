@@ -388,3 +388,31 @@
     - 被敌方载具高速撞击碾压时（`0x1388455..0x1388491`），`attacker` 为敌方驾驶员 `ServerPlayer*`（`attacker != 0 && attacker != victim_player`）。
     - 因此判定条件 **`dmg_reason == 4 && (attacker == 0 || attacker == victim_player)`** 可精准仅屏蔽高速撞墙与高处摔落伤害，**不误伤敌方载具碾压**！
 - **独立服 `rules.t5Damage` 历史跳过点（需同步修正）**：原 `rules.zig:561-565` 在 `state.alpha_server` 分支存在 `if ((incoming and outgoing) or (!outgoing and priority.t5Owned(attacker) < 0)) return hit;`，会直接跳过 `attacker == 0` 或 `attacker == victim` 的撞墙/摔落/自伤事件；接入角色生存热改时需对所有合法步兵受击者（真人与人机）执行生存规则，同时保留 `(flags_a4 & 0x08) != 0` 的菜单重新部署/自杀放行。
+
+---
+
+## 7. 地图巨兽按需召唤与 `ActionMessageManager` 实证偏移
+
+> 经 Frosty EBX（`Gameplay/GameModes/Behemoth`、`BehemothSpawn`、`Behemoth_Messages`、`Core` 及各 `SpawnerPrefab_*`）与 `bf1_no_drm.exe`（`5161504`）反汇编交叉核实，**零 Hook** 直接调用服务端原生消息总线触发地图巨兽。
+
+### 7.1 零售版 `ConsoleCommandTriggerEntity` 现状
+- 虽然 `Gameplay/GameModes/Core` 中保留了 `GameMode.SpawnBehemoth1` / `GameMode.SpawnBehemoth2` 两个 `ConsoleCommandTriggerEntityData` 节点，但在零售版 `bf1_no_drm.exe` 中，`ConsoleCommandTriggerEntity`（`ClassInfo = 0x3e29750`，虚表 `0x2b37508`，构造 `0xcca241`）仅调用基类 `Entity::ctor` (`0xb0fd00`) 并写虚表，**未注册任何控制台命令**（零售版空桩）。
+
+### 7.2 服务端 `ActionMessageManager` 与 `BehemothSpawnGameModeMessage`
+- 所有支持巨兽的地图与模式（征服、行动/突破、空袭等）的 `SpawnerPrefab_*`（飞艇、装甲列车、无畏舰、圣沙蒙/Char 2C、BL9、步兵图精英箱等）均内嵌 `Gameplay/GameModes/BehemothSpawn`，通过 `ActionMessageListenerEntity`（`Realm_Server`）监听 `Gameplay/GameModes/ActionMessages/BehemothSpawnGameModeMessage`。
+- **全局单例表**：`host + 0x3a02c90` 为 2 元素指针数组 `[ClientActionMessageManager*, ServerActionMessageManager*]`，服务端实例位于 **`*(Addr*)(host + 0x3a02c98)`**（虚表 **`0x2ca5958`**，`+0x40` 为 `realm = 1`）。
+- **哈希桶布局**（`map = mgr + 0x08`，见 `0x14b4150`）：
+  - `mgr + 0x10`：`buckets` 数组指针；`mgr + 0x18`：`u32 bucket_count`；`mgr + 0x1c`：`u32 entry_count`。
+  - 节点（`0x38` 字节）：`+0x00..+0x0f` 为 16 字节消息 GUID，`+0x10..+0x18` 为 `[begin, end]` 的 `WeakPtr<ActionMessageListenerEntity>` 向量，`+0x30` 为 `next` 链表指针。
+- **`ActionMessageListenerEntity`**（`ClassInfo = 0x3e9bb60`，虚表 **`0x2ca5890`**）：
+  - `+0x28`：`ActionMessageListenerEntityData*` → `+0x20` `ActionMessageAsset*` → `+0x10` `const char* Name`（校验匹配 `"Gameplay/GameModes/ActionMessages/BehemothSpawnGameModeMessage"`）。
+  - `+0x30`：`u8 enabled`；`+0x38`：可选 `ActionMessageQueueEntity` 弱引用（普通监听者为 `NULL`）。
+- **原生派发入口**：
+  - `ActionMessageManager::sendMessage(rcx = mgr, rdx = *ActionMessage)`：RVA **`0x14b80b0`**（锚点前 16 字节 `\x48\x8b\xc4\x55\x48\x8d\x68\xa1\x48\x81\xec\x90\x00\x00\x00\x48`），内部同步调用 `ActionMessageListenerEntity::onMessage`（RVA **`0x14b9530`**，锚点 `\x48\x8b\xc4\x55\x48\x83\xec\x70\x48\x89\x58\x18\x48\x8b\x5a\x18`）。
+  - `ActionMessage`（`0x30` 字节，栈分配，函数不释放 `props`）：`+0x00` `guid[16]`、`+0x10` `event = 0`（允许为空，走 `0xafeef0` 派发 `0xe98c96ef OnMessage`）、`+0x18/+0x20/+0x28` `props [begin, end, cap]`。
+  - `ActionMessageProperty`（`0x20` 字节）：`+0x00` `TypeInfo*`（`Int32 = host + 0x3dc2708`，`Boolean = host + 0x3dc27a8`）、`+0x08` `u32 prop_id`、`+0x10` `void* value_ptr`、`+0x18` `u8 is_ref = 0`。
+  - `BehemothSpawnGameModeMessage` 三个属性 ID（与 `Gameplay/GameModes/Conquest/Conquest` 一致）：
+    - `2089309528` (`0x7c885558`)：`Team`（`Int32`，`1` = Team1，`2` = Team2）
+    - `-564634655` (`0xde585be1`)：`Boolean`（`false` = 跳过过场镜头直接触发刷新与播报）
+    - `-289866320` (`0xeeb8fdb0`)：`Boolean`（`false`）
+

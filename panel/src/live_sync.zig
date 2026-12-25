@@ -107,6 +107,7 @@ pub const LiveFlags = struct {
     fixed_yield: bool = false,
     behemoth: bool = false,
     live_teams: bool = false,
+    behemoth_summon: bool = false,
 };
 
 pub const LiveTuning = struct {
@@ -267,6 +268,7 @@ pub fn readLivePanel(arena: std.mem.Allocator, io: std.Io, game_dir: []const u8)
                     .fixed_yield = (snap.flags & shm.Flag.FIXED_YIELD) != 0,
                     .behemoth = (snap.flags & shm.Flag.BEHEMOTH) != 0,
                     .live_teams = (snap.flags & shm.Flag.LIVE_TEAMS) != 0,
+                    .behemoth_summon = (snap.flags & shm.Flag.BEHEMOTH_SUMMON) != 0,
                 },
                 .players = players.items,
                 .tuning = .{
@@ -305,7 +307,7 @@ pub fn sendPanelAction(
         err_out.* = "非法会话票据";
         return error.InvalidInput;
     }
-    if (action < 1 or action > 13) {
+    if (action < 1 or action > shm.Action.BEHEMOTH_SUMMON_ENEMY) {
         err_out.* = "非法操作指令";
         return error.InvalidInput;
     }

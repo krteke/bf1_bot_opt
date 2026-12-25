@@ -16,6 +16,7 @@ const server = @import("server.zig");
 const cavalry = @import("cavalry.zig");
 const sight = @import("sight.zig");
 const tuning = @import("tuning.zig");
+const behemoth = @import("behemoth.zig");
 const Addr = mem.Addr;
 
 pub const T5_CLAIM: u32 = 1;
@@ -774,6 +775,7 @@ pub fn t5CheckWorldReset() Addr {
         w.ReleaseSRWLockExclusive(&sight.sight_lock);
 
         tuning.worldReset();
+        behemoth.resetWorld();
         t5ResetCombat();
         priority.t5_human = 0;
         for (0..4) |i| @atomicStore(i32, &t5_counts[i], 0, .monotonic);
@@ -794,6 +796,7 @@ pub fn t5UpdateWorld(manager: Addr, slots: Addr, count: u32, now: u64) void {
 
     if (vehicles.claim_active) vehicles.observeClaimWorld(now, world, t5_epoch);
     if (now < world_next_poll or (!t5_global_driver and !t5_reporting and t5_grace == 0 and !priority.t5_fixed_yield and
+        !behemoth.isReady() and
         (priority.t5_priority & (priority.T5_SEATS | priority.T5_TEAMS)) == 0 and
         (t5_features & (T5_WAIT | T5_HIT | T5_SIGHT)) == 0)) return;
     world_next_poll = now + 400;

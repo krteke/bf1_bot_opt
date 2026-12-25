@@ -325,6 +325,7 @@ export interface LivePanelData {
     fixed_yield?: boolean;
     behemoth?: boolean;
     live_teams?: boolean;
+    behemoth_summon?: boolean;
   };
   players?: LivePlayer[];
   tuning?: {

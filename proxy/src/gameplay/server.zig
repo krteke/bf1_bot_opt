@@ -12,6 +12,8 @@ const state = @import("state.zig");
 const elites = @import("elites.zig");
 const priority = @import("priority.zig");
 const rules = @import("rules.zig");
+const behemoth = @import("behemoth.zig");
+const tuning = @import("tuning.zig");
 const Addr = mem.Addr;
 
 pub var t5_panel_file: ?w.HANDLE = null;
@@ -64,11 +66,14 @@ pub fn t5OpenPanel() void {
         return;
     }
 
-    if (w.SetFilePointerEx(backing, shm.SHM_SIZE, null, w.FILE_BEGIN) == 0 or w.SetEndOfFile(backing) == 0) {
-        const err = w.GetLastError();
-        _ = w.CloseHandle(backing);
-        log.plog("server panel resize failed error={d}", .{err});
-        return;
+    var file_size: i64 = 0;
+    if (w.GetFileSizeEx(backing, &file_size) == 0 or file_size != shm.SHM_SIZE) {
+        if (w.SetFilePointerEx(backing, shm.SHM_SIZE, null, w.FILE_BEGIN) == 0 or w.SetEndOfFile(backing) == 0) {
+            const err = w.GetLastError();
+            _ = w.CloseHandle(backing);
+            log.plog("server panel resize failed error={d}", .{err});
+            return;
+        }
     }
     const file = w.CreateFileMappingW(backing, null, w.PAGE_READWRITE, 0, shm.SHM_SIZE, null);
     _ = w.CloseHandle(backing);
@@ -172,7 +177,8 @@ pub fn t5ServerRoster(next: *const state.T5Guests, now: u64) void {
     const flags = (priority.t5_priority & (priority.T5_SEATS | priority.T5_TEAMS)) |
         (if (priority.t5_fixed_yield) shm.Flag.FIXED_YIELD else 0) |
         (if (priority.a5_dismount != null and (priority.t5_priority & priority.T5_SEATS) != 0) shm.Flag.BEHEMOTH else 0) |
-        shm.Flag.LIVE_TEAMS;
+        shm.Flag.LIVE_TEAMS |
+        (if (behemoth.isReady()) shm.Flag.BEHEMOTH_SUMMON else 0);
     @atomicStore(u32, &panel.flags, flags, .monotonic);
     panel.clearSlots();
     for (0..next.count) |i| {
@@ -203,7 +209,8 @@ pub fn t5ServerInput(slots: Addr, count: u32, now: u64) void {
         const g = &priority.t5_guests.players[i];
         const r = &t5_remote[g.slot];
         var op: u32 = if (decoded.slot == g.slot and decoded.ticket == r.ticket) action else 0;
-        if (shortcut and ((priority.t5_guests.count != 1 and !r.controls) or op > 12)) op = 0;
+        if (shortcut and ((priority.t5_guests.count != 1 and !r.controls) or
+            (op > 12 and op != shm.Action.BEHEMOTH_SUMMON and op != shm.Action.BEHEMOTH_SUMMON_ENEMY))) op = 0;
         const pending = priority.t5_swap.player == g.player;
         const drive = r.due != 0 and now >= r.due;
         if (op == 0 and !pending and !drive) continue;
@@ -220,9 +227,17 @@ pub fn t5ServerInput(slots: Addr, count: u32, now: u64) void {
         const vehicle: Addr = if (live.vehicle == live.body) 0 else live.vehicle;
         if (vehicle != 0 and live.seat != r.seat) op = 0;
         if (op == shm.Action.TAKE_CONTROLS and !shortcut and
-            ((priority.t5_priority & (priority.T5_SEATS | priority.T5_TEAMS)) != 0 or priority.t5_fixed_yield))
+            ((priority.t5_priority & (priority.T5_SEATS | priority.T5_TEAMS)) != 0 or priority.t5_fixed_yield or behemoth.isReady()))
         {
             for (0..255) |j| t5_remote[j].controls = (j == decoded.slot);
+        }
+        if (op == shm.Action.BEHEMOTH_SUMMON and behemoth.isReady()) {
+            _ = behemoth.summonForTeam(live.team, now);
+            continue;
+        }
+        if (op == shm.Action.BEHEMOTH_SUMMON_ENEMY and behemoth.isReady()) {
+            _ = behemoth.summonForTeam(3 - live.team, now);
+            continue;
         }
         if (op == shm.Action.BEHEMOTH_BOARD or op == shm.Action.BEHEMOTH_EXIT) {
             priority.a5VehicleRequest(&live, op);
@@ -249,13 +264,55 @@ pub fn t5ServerInput(slots: Addr, count: u32, now: u64) void {
     }
 }
 
-fn a5Shortcut(panel: *shm.T5Panel, key: u32, now: u32) bool {
-    if (key > 10) return false;
+fn panelIsFresh(panel: *const shm.T5Panel) bool {
+    if (@atomicLoad(u32, &panel.signature, .acquire) != shm.SHM_SIGNATURE) return false;
+    const pid = @atomicLoad(u32, &panel.server_pid, .monotonic);
+    if (pid == 0 or pid == w.GetCurrentProcessId()) return false;
+    const unix_ms = @atomicLoad(i64, &panel.unix_ms, .monotonic);
+    if (unix_ms != 0) {
+        const age = t5UnixMs() - unix_ms;
+        if (age < -protocol.SHM_LOCAL_CLIENT_TTL_MS or age > protocol.SHM_LOCAL_CLIENT_TTL_MS) return false;
+    }
+    return true;
+}
+
+fn openFreshLocalPanel() ?*shm.T5Panel {
+    const path = panelPath() orelse return null;
+    const disk = w.CreateFileW(
+        path,
+        w.GENERIC_READ | w.GENERIC_WRITE,
+        w.FILE_SHARE_READ | w.FILE_SHARE_WRITE | w.FILE_SHARE_DELETE,
+        null,
+        w.OPEN_EXISTING,
+        w.FILE_ATTRIBUTE_NORMAL,
+        null,
+    );
+    if (disk == w.INVALID_HANDLE_VALUE) return null;
+    var size: i64 = 0;
+    if (w.GetFileSizeEx(disk, &size) == 0 or size < shm.SHM_SIZE) {
+        _ = w.CloseHandle(disk);
+        return null;
+    }
+    const file = w.CreateFileMappingW(disk, null, w.PAGE_READWRITE, 0, shm.SHM_SIZE, null);
+    _ = w.CloseHandle(disk);
+    if (file == null) return null;
+    const view = w.MapViewOfFile(file.?, w.FILE_MAP_WRITE, 0, 0, shm.SHM_SIZE);
+    _ = w.CloseHandle(file.?);
+    if (view == null) return null;
+    const panel: *shm.T5Panel = @ptrCast(@alignCast(view.?));
+    if (!panelIsFresh(panel)) {
+        _ = w.UnmapViewOfFile(@ptrCast(panel));
+        return null;
+    }
+    return panel;
+}
+
+fn a5Shortcut(panel: *shm.T5Panel, key: u32) bool {
+    if (key > 12) return false;
     const seq = @atomicLoad(i32, &panel.sequence, .acquire);
-    const sig = @atomicLoad(u32, &panel.signature, .acquire);
-    if ((seq & 1) != 0 or sig != shm.SHM_SIGNATURE) return false;
+    if ((seq & 1) != 0 or !panelIsFresh(panel)) return false;
     const tick = @atomicLoad(u32, &panel.tick, .monotonic);
-    if (tick == 0 or now -% tick > protocol.SHM_CMD_TTL_MS) return false;
+    if (tick == 0) return false;
     const flags = @atomicLoad(u32, &panel.flags, .monotonic);
 
     for (0..shm.MAX_SLOTS) |i| {
@@ -270,6 +327,12 @@ fn a5Shortcut(panel: *shm.T5Panel, key: u32, now: u32) bool {
         } else if (key == 10) {
             if ((flags & shm.Flag.FIXED_YIELD) == 0 or !((st & shm.SlotState.DEPLOYED) != 0 and !mounted)) return false;
             op = shm.Action.FIXED_YIELD;
+        } else if (key == 11) {
+            if ((flags & shm.Flag.BEHEMOTH_SUMMON) == 0) return false;
+            op = shm.Action.BEHEMOTH_SUMMON;
+        } else if (key == 12) {
+            if ((flags & shm.Flag.BEHEMOTH_SUMMON) == 0) return false;
+            op = shm.Action.BEHEMOTH_SUMMON_ENEMY;
         } else {
             if ((flags & shm.Flag.SEATS) == 0) return false;
             if (key == 8) {
@@ -283,22 +346,63 @@ fn a5Shortcut(panel: *shm.T5Panel, key: u32, now: u32) bool {
         }
         shm.loadFence();
         if (seq != @atomicLoad(i32, &panel.sequence, .acquire)) return false;
-        const msg = shm.encodeCommand(now, ticket, @intCast(i), op);
+        const msg = shm.encodeCommand(tick, ticket, @intCast(i), op);
         return @cmpxchgStrong(u64, &panel.shortcut, 0, msg, .acq_rel, .monotonic) == null;
     }
     return false;
 }
 
-fn a5LocalKeys(arg: ?*anyopaque) callconv(.winapi) w.DWORD {
-    const panel: *shm.T5Panel = @ptrCast(@alignCast(arg orelse return 0));
-    log.plog("alpha5 local controls active F1-F10 E", .{});
+var local_controls_started: i32 = 0;
+
+fn a5LocalKeys(_: ?*anyopaque) callconv(.winapi) w.DWORD {
+    var panel: ?*shm.T5Panel = null;
     var held: u32 = 0;
     var active = false;
+    var win_active = false;
+    var b_held = false;
     var yielded = false;
     var use_started: u32 = 0;
 
-    while (@atomicLoad(u32, &panel.signature, .acquire) == shm.SHM_SIGNATURE) {
-        const focused = state.seatInputFocused() and !state.keyDown(w.VK_MENU) and
+    while (true) {
+        const now64 = w.GetTickCount64();
+        const remote = tuning.isRemoteClientMode(now64);
+        if (panel) |p| {
+            if (!remote or !panelIsFresh(p)) {
+                _ = w.UnmapViewOfFile(@ptrCast(p));
+                panel = null;
+                held = 0;
+                active = false;
+                win_active = false;
+                b_held = false;
+                yielded = false;
+                use_started = 0;
+                log.plog("alpha5 local controls detached", .{});
+            }
+        }
+        if (panel == null) {
+            if (remote) {
+                if (openFreshLocalPanel()) |p| {
+                    panel = p;
+                    held = 0;
+                    active = false;
+                    win_active = false;
+                    b_held = false;
+                    yielded = false;
+                    use_started = 0;
+                    log.plog("alpha5 local controls active F1-F10 E Alt+B Alt+Shift+B server_pid={d}", .{
+                        @atomicLoad(u32, &p.server_pid, .monotonic),
+                    });
+                }
+            }
+            if (panel == null) {
+                w.Sleep(500);
+                continue;
+            }
+        }
+
+        const p = panel.?;
+        const win_focused = state.seatInputFocused();
+        const focused = win_focused and !state.keyDown(w.VK_MENU) and
             !state.keyDown(w.VK_CONTROL) and !state.keyDown(w.VK_SHIFT);
         var down: u32 = 0;
         if (focused) {
@@ -310,9 +414,18 @@ fn a5LocalKeys(arg: ?*anyopaque) callconv(.winapi) w.DWORD {
         const now = w.GetTickCount();
         if (pressed != 0 and active) {
             const key: u32 = @ctz(pressed);
-            const sent = a5Shortcut(panel, key, now);
+            const sent = a5Shortcut(p, key);
             if (key == 9) log.plog("alpha5 local team submitted={d}", .{@intFromBool(sent)});
         }
+        const b_down = win_focused and state.keyDown('B');
+        if (b_down and !b_held and win_active and state.keyDown(w.VK_MENU) and !state.keyDown(w.VK_CONTROL)) {
+            const enemy = state.keyDown(w.VK_SHIFT);
+            const sent = a5Shortcut(p, if (enemy) 12 else 11);
+            log.plog("alpha5 local behemoth summon enemy={d} submitted={d}", .{
+                @intFromBool(enemy), @intFromBool(sent),
+            });
+        }
+        b_held = b_down;
         if (!focused or !state.keyDown('E')) {
             use_started = 0;
             yielded = false;
@@ -320,55 +433,35 @@ fn a5LocalKeys(arg: ?*anyopaque) callconv(.winapi) w.DWORD {
             use_started = now;
         } else if (!yielded and now -% use_started >= 180) {
             yielded = true;
-            _ = a5Shortcut(panel, 10, now);
+            _ = a5Shortcut(p, 10);
         }
         held = down;
         active = focused;
-        w.Sleep(if (focused) 20 else 100);
+        win_active = win_focused;
+        w.Sleep(if (win_focused) 20 else 100);
     }
-    _ = w.UnmapViewOfFile(@ptrCast(panel));
-    return 0;
+}
+
+pub fn startLocalControlsWatcher() void {
+    if (state.alpha_server or state.alpha_phase != .game) return;
+    if (@cmpxchgStrong(i32, &local_controls_started, 0, 1, .acq_rel, .monotonic) != null) return;
+    if (w.CreateThread(null, 0, a5LocalKeys, null, 0, null)) |th| {
+        _ = w.CloseHandle(th);
+    } else {
+        @atomicStore(i32, &local_controls_started, 0, .release);
+        log.plog("alpha5 local seat controls unavailable error={d}", .{w.GetLastError()});
+    }
 }
 
 pub fn a5LocalControls() bool {
     if (state.alpha_phase == .server) return false;
-    const path = panelPath() orelse return false;
-
-    const disk = w.CreateFileW(
-        path,
-        w.GENERIC_READ | w.GENERIC_WRITE,
-        w.FILE_SHARE_READ | w.FILE_SHARE_WRITE | w.FILE_SHARE_DELETE,
-        null,
-        w.OPEN_EXISTING,
-        w.FILE_ATTRIBUTE_NORMAL,
-        null,
-    );
-    if (disk == w.INVALID_HANDLE_VALUE) return false;
-    const file = w.CreateFileMappingW(disk, null, w.PAGE_READWRITE, 0, shm.SHM_SIZE, null);
-    _ = w.CloseHandle(disk);
-    if (file == null) return false;
-    const view = w.MapViewOfFile(file.?, w.FILE_MAP_WRITE, 0, 0, shm.SHM_SIZE);
-    _ = w.CloseHandle(file.?);
-    if (view == null) {
-        log.plog("alpha5 local panel unavailable", .{});
-        return false;
-    }
-    const panel: *shm.T5Panel = @ptrCast(@alignCast(view.?));
-    const age = t5UnixMs() - panel.unix_ms;
-    if (panel.signature != shm.SHM_SIGNATURE or (panel.unix_ms != 0 and (age < -protocol.SHM_LOCAL_CLIENT_TTL_MS or age > protocol.SHM_LOCAL_CLIENT_TTL_MS))) {
+    var players = false;
+    if (openFreshLocalPanel()) |panel| {
+        players = @atomicLoad(u32, &panel.player_elites, .monotonic) == 1;
         _ = w.UnmapViewOfFile(@ptrCast(panel));
-        return false;
     }
-    const players = panel.player_elites == 1;
-    if (state.alpha_phase != .game) {
-        _ = w.UnmapViewOfFile(@ptrCast(panel));
-        return players;
-    }
-    if (w.CreateThread(null, 0, a5LocalKeys, @ptrCast(panel), 0, null)) |th| {
-        _ = w.CloseHandle(th);
-    } else {
-        log.plog("alpha5 local seat controls unavailable error={d}", .{w.GetLastError()});
-        _ = w.UnmapViewOfFile(@ptrCast(panel));
+    if (state.alpha_phase == .game) {
+        startLocalControlsWatcher();
     }
     return players;
 }

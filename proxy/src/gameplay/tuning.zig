@@ -42,6 +42,7 @@ pub const captureExplosion = hooks.captureExplosion;
 pub const installDetonateHook = hooks.installDetonateHook;
 pub const installServerPhase3Hooks = hooks.installServerPhase3Hooks;
 pub const noteHostTick = client_sync.noteHostTick;
+pub const isRemoteClientMode = client_sync.isRemoteClientMode;
 pub const syncServerSoldierMobility = client_sync.syncServerSoldierMobility;
 pub const syncServerSoldierHealth = client_sync.syncServerSoldierHealth;
 pub const syncLocalClientWeapons = client_sync.syncLocalClientWeapons;

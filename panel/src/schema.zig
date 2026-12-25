@@ -206,7 +206,7 @@ pub const OFFLINE_AI_BASE_FIELDS = [_]OfflineFieldSpec{
     .{ .key = "ai_damage_percent", .field_type = .int, .min = 25, .max = 300, .step = 5, .default_int = 100, .sync = "live", .group = "damage", .label = "人机互伤倍率 (%)" },
 
     .{ .key = "TeamPriority", .field_type = .bool, .default_bool = true, .sync = "live", .group = "vehicle", .label = "允许 F10 实时换边与满员换队" },
-    .{ .key = "SeatPriority", .field_type = .bool, .default_bool = true, .sync = "live", .group = "vehicle", .label = "载具换座优先 (F1–F8 换座 / F9 巨兽)" },
+    .{ .key = "SeatPriority", .field_type = .bool, .default_bool = true, .sync = "live", .group = "vehicle", .label = "载具换座优先 (F1–F8 换座 / F9 巨兽)", .desc = "F1–F8 换座、F9 登乘/离开巨兽；全局按 Alt+B 召唤己方巨兽、Alt+Shift+B 召唤敌方巨兽（部署界面与战场内均可用）" },
     .{ .key = "DriverDelay", .field_type = .int, .min = 0, .max = 5000, .step = 100, .default_int = 1500, .sync = "live", .group = "vehicle", .label = "离开驾驶位后人机接管延迟 (ms)" },
     .{ .key = "GlobalDriver", .field_type = .bool, .default_bool = false, .sync = "live", .group = "vehicle", .label = "全局允许人机接管空置地面载具" },
     .{ .key = "FixedYield", .field_type = .bool, .default_bool = false, .sync = "live", .group = "vehicle", .label = "长按 E 请求友军人机让出固定武器" },

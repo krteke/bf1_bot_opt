@@ -15,6 +15,7 @@ pub const Flag = struct {
     pub const FIXED_YIELD: u32 = 1 << 2;
     pub const BEHEMOTH: u32 = 1 << 3;
     pub const LIVE_TEAMS: u32 = 1 << 4;
+    pub const BEHEMOTH_SUMMON: u32 = 1 << 5;
 };
 
 pub const SlotState = struct {
@@ -33,6 +34,8 @@ pub const Action = struct {
     pub const BEHEMOTH_BOARD: u4 = 11;
     pub const BEHEMOTH_EXIT: u4 = 12;
     pub const TAKE_CONTROLS: u4 = 13;
+    pub const BEHEMOTH_SUMMON: u4 = 14;
+    pub const BEHEMOTH_SUMMON_ENEMY: u4 = 15;
 };
 
 pub const Slot = extern struct {
@@ -239,6 +242,16 @@ test "encodeCommand and decodeCommand roundtrip" {
     try std.testing.expectEqual(@as(u32, 0xABCDE), dec.ticket);
     try std.testing.expectEqual(@as(u32, 42), dec.slot);
     try std.testing.expectEqual(@as(u32, Action.BEHEMOTH_BOARD), dec.action);
+
+    const summon_cmd = encodeCommand(0xCAFEBABE, 0x12345, 7, Action.BEHEMOTH_SUMMON);
+    const summon_dec = decodeCommand(summon_cmd);
+    try std.testing.expectEqual(@as(u32, Action.BEHEMOTH_SUMMON), summon_dec.action);
+    try std.testing.expectEqual(@as(u32, 7), summon_dec.slot);
+
+    const enemy_cmd = encodeCommand(0xDEADBEEF, 0x54321, 9, Action.BEHEMOTH_SUMMON_ENEMY);
+    const enemy_dec = decodeCommand(enemy_cmd);
+    try std.testing.expectEqual(@as(u32, Action.BEHEMOTH_SUMMON_ENEMY), enemy_dec.action);
+    try std.testing.expectEqual(@as(u32, 9), enemy_dec.slot);
 }
 
 test "T5Panel seqlock rejects odd write window and reads consistent snapshot" {
